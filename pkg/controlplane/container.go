@@ -22,10 +22,19 @@ import (
 	etcd "go.etcd.io/etcd/client/v3"
 )
 
-func (s *Store) containerKey(id cid.ID) string { return s.prefix + "containers/" + id.String() }
+const (
+	containerPrefix   = "containers/"
+	deletionPrefix    = "deleted/"
+	containerPageSize = 1024
+)
+
+func (s *Store) containerKey(id cid.ID) string { return s.prefix + containerPrefix + id.String() }
 func (s *Store) tableKey(id cid.ID) string     { return s.prefix + "eacls/" + id.String() }
 func (s *Store) ownerKey(owner user.ID, id cid.ID) string {
-	return s.prefix + "owners/" + owner.String() + "/" + id.String()
+	return s.ownerPrefix(owner) + id.String()
+}
+func (s *Store) ownerPrefix(owner user.ID) string {
+	return s.prefix + "owners/" + owner.String() + "/"
 }
 func (s *Store) replayKey(id cid.ID, data []byte) string {
 	return fmt.Sprintf("%sused/%s/%x", s.prefix, id, sha256.Sum256(data))
@@ -75,34 +84,21 @@ func (s *Store) loadContainer(ctx context.Context, id cid.ID) (container.Contain
 
 // List returns the owner's containers, or all containers for a zero ID.
 func (s *Store) List(owner user.ID) ([]cid.ID, error) {
-	prefix := s.prefix + "containers/"
+	prefix := s.prefix + containerPrefix
 	if !owner.IsZero() {
-		prefix = s.prefix + "owners/" + owner.String() + "/"
+		prefix = s.ownerPrefix(owner)
 	}
 	ctx, cancel := s.request()
 	defer cancel()
 	var ids []cid.ID
-	var revision int64
-	for start := prefix; ; {
-		r, err := s.get(ctx, start, etcd.WithRange(etcd.GetPrefixRangeEnd(prefix)), etcd.WithKeysOnly(), etcd.WithLimit(1024), etcd.WithRev(revision))
-		if err != nil {
-			return nil, err
-		}
-		if revision == 0 {
-			revision = r.Header.Revision
-		}
-		for _, kv := range r.Kvs {
-			id, err := cid.DecodeString(string(kv.Key[len(prefix):]))
-			if err != nil {
-				return nil, err
-			}
-			ids = append(ids, id)
-		}
-		if !r.More {
-			return ids, nil
-		}
-		start = string(r.Kvs[len(r.Kvs)-1].Key) + "\x00"
+	_, err := s.walkContainerIDs(ctx, prefix, 0, containerPageSize, func(id cid.ID) error {
+		ids = append(ids, id)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
+	return ids, nil
 }
 
 // Put reserves the original descriptor hash forever. Later updates increment
@@ -153,7 +149,7 @@ func (s *Store) Put(ctx context.Context, c container.Container, pub, sig, token 
 	key := s.containerKey(id)
 	conds := []etcd.Cmp{s.matchesNetwork(),
 		etcd.Compare(etcd.Version(key), "=", 0),
-		etcd.Compare(etcd.Version(s.prefix+"deleted/"+id.String()), "=", 0),
+		etcd.Compare(etcd.Version(s.prefix+deletionPrefix+id.String()), "=", 0),
 	}
 	ops := []etcd.Op{etcd.OpPut(key, string(enc.MarshalMessage(m))), etcd.OpPut(s.ownerKey(c.Owner(), id), "")}
 	if t != nil {
@@ -192,7 +188,7 @@ func (s *Store) Delete(ctx context.Context, id cid.ID, pub, sig, token, original
 		etcd.OpDelete(s.ownerKey(c.Owner(), id)),
 		etcd.OpDelete(s.tableKey(id)),
 		etcd.OpDelete(s.prefix + "quotas/containers/" + id.String()),
-		etcd.OpPut(s.prefix+"deleted/"+id.String(), s.id),
+		etcd.OpPut(s.prefix+deletionPrefix+id.String(), s.id),
 		etcd.OpDelete(s.prefix+"used/"+id.String()+"/", etcd.WithPrefix()),
 	}
 	if name := s.domainKey(c); name != "" {

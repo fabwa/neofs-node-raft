@@ -125,24 +125,13 @@ func (s *Store) quotaTaken(ctx context.Context, version uint64, rev int64, id ci
 	if total, ok := cache.users[owner]; ok {
 		return used, total, nil
 	}
-	prefix := s.prefix + "owners/" + owner.String() + "/"
 	var total uint64
-	for start := prefix; ; {
-		r, err := s.get(ctx, start, etcd.WithRange(etcd.GetPrefixRangeEnd(prefix)), etcd.WithRev(rev), etcd.WithKeysOnly(), etcd.WithLimit(1024))
-		if err != nil {
-			return 0, 0, err
-		}
-		for _, kv := range r.Kvs {
-			bucket, err := cid.DecodeString(string(kv.Key[len(prefix):]))
-			if err != nil {
-				return 0, 0, err
-			}
-			total = addUsage(total, cache.containers[bucket])
-		}
-		if !r.More {
-			break
-		}
-		start = string(r.Kvs[len(r.Kvs)-1].Key) + "\x00"
+	_, err := s.walkContainerIDs(ctx, s.ownerPrefix(owner), rev, containerPageSize, func(bucket cid.ID) error {
+		total = addUsage(total, cache.containers[bucket])
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
 	}
 	cache.users[owner] = total
 	return used, total, nil

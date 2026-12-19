@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+const requestTimeout = 5 * time.Second
+
 // Store scopes all network state to one etcd namespace. The caller owns the client.
 type Store struct {
 	quotaUsage        quotaUsageCache
@@ -35,7 +37,7 @@ func newStore(ctx context.Context, kv *clientv3.Client, prefix string) *Store {
 }
 
 func (s *Store) request() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(s.ctx, 5*time.Second)
+	return context.WithTimeout(s.ctx, requestTimeout)
 }
 
 var errNetworkChanged = errors.New("control plane identity changed")
@@ -119,37 +121,47 @@ func Open(ctx context.Context, kv *clientv3.Client, magic uint32, duration time.
 	return s, nil
 }
 
+// walkContainerIDs scans an ID index at one revision. Revision zero pins
+// the first page's revision so a watcher can resume immediately after it.
+func (s *Store) walkContainerIDs(ctx context.Context, prefix string, revision, pageSize int64, visit func(cid.ID) error) (int64, error) {
+	end := clientv3.GetPrefixRangeEnd(prefix)
+	for start := prefix; ; {
+		pageCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+		page, err := s.get(pageCtx, start, clientv3.WithRange(end), clientv3.WithLimit(pageSize),
+			clientv3.WithKeysOnly(), clientv3.WithRev(revision))
+		cancel()
+		if err != nil {
+			return 0, err
+		}
+		if revision == 0 {
+			revision = page.Header.Revision
+		}
+		for _, kv := range page.Kvs {
+			id, err := cid.DecodeString(string(kv.Key[len(prefix):]))
+			if err != nil {
+				return 0, err
+			}
+			if err := visit(id); err != nil {
+				return 0, err
+			}
+		}
+		if !page.More {
+			return revision, nil
+		}
+		start = string(page.Kvs[len(page.Kvs)-1].Key) + "\x00"
+	}
+}
+
 // FollowDeletions replays durable deletion markers before watching new ones.
 // Restarting after compaction is safe because removing local data is idempotent.
 func (s *Store) FollowDeletions(ctx context.Context, remove func(context.Context, cid.ID) error) error {
-	prefix := s.prefix + "deleted/"
-	apply := func(key []byte) error {
-		id, err := cid.DecodeString(string(key[len(prefix):]))
-		if err != nil {
-			return fmt.Errorf("decode deletion marker: %w", err)
-		}
+	const deletionPageSize = 512
+	prefix := s.prefix + deletionPrefix
+	rev, err := s.walkContainerIDs(ctx, prefix, 0, deletionPageSize, func(id cid.ID) error {
 		return remove(ctx, id)
-	}
-	var rev int64
-	for start := prefix; ; {
-		read, cancel := context.WithTimeout(ctx, 5*time.Second)
-		r, err := s.get(read, start, clientv3.WithRange(clientv3.GetPrefixRangeEnd(prefix)), clientv3.WithLimit(512), clientv3.WithKeysOnly(), clientv3.WithRev(rev))
-		cancel()
-		if err != nil {
-			return err
-		}
-		if rev == 0 {
-			rev = r.Header.Revision
-		}
-		for _, kv := range r.Kvs {
-			if err := apply(kv.Key); err != nil {
-				return err
-			}
-		}
-		if !r.More {
-			break
-		}
-		start = string(r.Kvs[len(r.Kvs)-1].Key) + "\x00"
+	})
+	if err != nil {
+		return err
 	}
 	watch, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -164,7 +176,11 @@ func (s *Store) FollowDeletions(ctx context.Context, remove func(context.Context
 				}
 				// Reject older follower reads before starting local removal.
 				s.floor.observe(e.Kv.ModRevision, time.Time{})
-				if err := apply(e.Kv.Key); err != nil {
+				id, err := cid.DecodeString(string(e.Kv.Key[len(prefix):]))
+				if err != nil {
+					return fmt.Errorf("decode deletion marker: %w", err)
+				}
+				if err := remove(ctx, id); err != nil {
 					return err
 				}
 			}

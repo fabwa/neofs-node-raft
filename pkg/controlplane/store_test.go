@@ -130,3 +130,31 @@ func TestRevisionFloor(t *testing.T) {
 	f.observe(15, time.Now())
 	require.True(t, f.accept(15, time.Minute))
 }
+
+func TestWalkContainerIDs(t *testing.T) {
+	s := catalogStore(t)
+	ctx := t.Context()
+	prefix := s.prefix + containerPrefix
+	ids := []cid.ID{cidtest.ID(), cidtest.ID(), cidtest.ID()}
+	for _, id := range ids {
+		_, err := s.kv.Put(ctx, s.containerKey(id), "")
+		require.NoError(t, err)
+	}
+
+	// Remove the entire index after one page. The scan must finish
+	// against the original snapshot and return its revision.
+	var got []cid.ID
+	revision, err := s.walkContainerIDs(ctx, prefix, 0, 1, func(id cid.ID) error {
+		got = append(got, id)
+		if len(got) == 1 {
+			_, err := s.kv.Delete(ctx, prefix, etcd.WithPrefix())
+			return err
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.ElementsMatch(t, ids, got)
+	page, err := s.kv.Get(ctx, prefix, etcd.WithPrefix(), etcd.WithRev(revision))
+	require.NoError(t, err)
+	require.Len(t, page.Kvs, len(ids))
+}

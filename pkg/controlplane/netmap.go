@@ -328,7 +328,7 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 			if err != nil {
 				return err
 			}
-			empty := clientv3.Compare(clientv3.Version(s.prefix+"containers/").WithPrefix(), "=", 0)
+			empty := clientv3.Compare(clientv3.Version(s.prefix+containerPrefix).WithPrefix(), "=", 0)
 			ops = append(ops, clientv3.OpTxn([]clientv3.Cmp{empty},
 				[]clientv3.Op{clientv3.OpPut(s.prefix+clockKey, string(data))}, nil))
 		}
