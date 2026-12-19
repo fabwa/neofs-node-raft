@@ -319,6 +319,19 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 		if changed {
 			ops = append(ops, clientv3.OpPut(s.prefix+peerChange, ""))
 		}
+		// Until the first container exists the contract advances the epoch
+		// on registration. Make the next tick due immediately, coalescing
+		// concurrent registrations instead of waiting an entire epoch.
+		if now := time.Now().UTC(); node != nil && now.Before(clock.Next) {
+			clock.Next = now
+			data, err := json.Marshal(clock)
+			if err != nil {
+				return err
+			}
+			empty := clientv3.Compare(clientv3.Version(s.prefix+"containers/").WithPrefix(), "=", 0)
+			ops = append(ops, clientv3.OpTxn([]clientv3.Cmp{empty},
+				[]clientv3.Op{clientv3.OpPut(s.prefix+clockKey, string(data))}, nil))
+		}
 		written, err := s.kv.Txn(ctx).If(
 			s.matchesNetwork(),
 			clientv3.Compare(clientv3.Version(blocked), "=", 0),

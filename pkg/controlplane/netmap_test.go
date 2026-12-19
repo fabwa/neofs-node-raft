@@ -265,3 +265,22 @@ func TestCandidateCleanupThreshold(t *testing.T) {
 	clock.Epoch++
 	require.True(t, p.expired(clock))
 }
+
+func TestRegistrationBeforeFirstContainer(t *testing.T) {
+	s := catalogStore(t)
+	ctx := t.Context()
+	require.NoError(t, s.AddPeer(netmaptest.NodeInfo()))
+	epoch, err := s.Tick(ctx, time.Now())
+	require.NoError(t, err)
+	require.EqualValues(t, 2, epoch)
+
+	_, err = s.kv.Put(ctx, s.prefix+"containers/first", "present")
+	require.NoError(t, err)
+	require.NoError(t, s.AddPeer(netmaptest.NodeInfo()))
+	next, err := s.Tick(ctx, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, epoch, next)
+	m, err := s.NetMap()
+	require.NoError(t, err)
+	require.Len(t, m.Nodes(), 1)
+}
