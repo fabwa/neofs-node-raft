@@ -2,6 +2,7 @@ package config
 
 import (
 	"strings"
+	"time"
 
 	apiclientconfig "github.com/nspcc-dev/neofs-node/cmd/neofs-node/config/apiclient"
 	controlconfig "github.com/nspcc-dev/neofs-node/cmd/neofs-node/config/control"
@@ -60,6 +61,9 @@ func (c *Config) Normalize() {
 	}
 	for _, field := range fields {
 		field.Normalize()
+	}
+	if len(c.ControlPlane.Endpoints) > 0 && !c.IsSet("control_plane.object_grace_period") {
+		c.ControlPlane.ObjectGracePeriod = time.Minute
 	}
 	c.Prometheus.Normalize(serviceconfig.MetricsAddressDefault)
 	for i := range c.GRPC {
