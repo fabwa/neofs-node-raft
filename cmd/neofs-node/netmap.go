@@ -540,10 +540,9 @@ func (c *cfg) updateNetMapState(state *big.Int) error {
 
 func (c *cfg) GetNetworkInfo() (netmap.NetworkInfo, error) {
 	if c.plane != nil {
-		epoch, err := c.plane.Epoch()
-		if err != nil {
-			return netmap.NetworkInfo{}, err
-		}
+		// Advertise the epoch applied by this node, just as session creation
+		// and object validation do. A client handshake needs no quorum read.
+		epoch := c.CurrentEpoch()
 		return buildNetworkInfo(epoch, epoch, c.networkState.magicNumber, 1000, netmapClient.NetworkConfiguration{
 			MaxObjectSize:     c.plane.MaxObjectSize(),
 			EpochDuration:     c.networkState.CurrentEpochDuration(),

@@ -8,6 +8,9 @@ import (
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
 	"github.com/stretchr/testify/require"
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	etcd "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc"
 )
 
 // With a compaction or outage between the initial scan and the watch, the
@@ -65,4 +68,38 @@ func TestCatalogIdentityChanged(t *testing.T) {
 		return nil
 	})
 	require.ErrorIs(t, err, errNetworkChanged)
+}
+
+// Simulate an established connection that stops responding. The next
+// invocation succeeds, without needing a live cluster or a network fault.
+func TestRetryCatalogRead(t *testing.T) {
+	var attempts int
+	stall := func(ctx context.Context, method string, req, reply any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+		attempts++
+		if attempts == 1 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		r := reply.(*pb.TxnResponse)
+		r.Succeeded = true
+		r.Header = &pb.ResponseHeader{Revision: 7}
+		return nil
+	}
+	kv, err := etcd.New(etcd.Config{
+		Endpoints:   []string{"http://127.0.0.1:1", "http://127.0.0.1:2"},
+		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(stall)},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = kv.Close() })
+	s := newStore(t.Context(), kv, "/test")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	r, err := s.read(ctx, etcd.OpGet("key"))
+	require.NoError(t, err)
+	require.EqualValues(t, 7, r.Header.Revision)
+	require.Equal(t, 2, attempts)
+
+	_, err = s.read(ctx, etcd.OpPut("key", "value"))
+	require.Error(t, err)
+	require.Equal(t, 2, attempts)
 }

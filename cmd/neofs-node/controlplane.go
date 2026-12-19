@@ -47,7 +47,12 @@ func (c *cfg) membership() membership {
 
 func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 	p := c.appCfg.ControlPlane
-	cfg := clientv3.Config{Endpoints: p.Endpoints, Context: c.ctx, DialTimeout: 5 * time.Second, Logger: c.log.Named("etcd")}
+	cfg := clientv3.Config{
+		Endpoints: p.Endpoints, Context: c.ctx, Logger: c.log.Named("etcd"),
+		DialTimeout: 5 * time.Second,
+		// Stop picking a blackholed connection even if TCP has not closed it.
+		DialKeepAliveTime: 10 * time.Second, DialKeepAliveTimeout: 2 * time.Second,
+	}
 	if p.CA != "" {
 		info := transport.TLSInfo{TrustedCAFile: p.CA, CertFile: p.Cert, KeyFile: p.Key}
 		var err error

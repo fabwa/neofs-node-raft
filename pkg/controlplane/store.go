@@ -9,6 +9,7 @@ import (
 	"time"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -41,13 +42,42 @@ func (s *Store) matchesNetwork() clientv3.Cmp {
 	return clientv3.Compare(clientv3.Value(s.prefix+identityKey), "=", s.id)
 }
 
+// read retries only range operations. A stalled endpoint can remain connected
+// throughout a partition. Leave time for the client's round-robin balancer to
+// select another endpoint without extending the caller's deadline.
+func (s *Store) read(ctx context.Context, ops ...clientv3.Op) (*clientv3.TxnResponse, error) {
+	for _, op := range ops {
+		if !op.IsGet() {
+			return nil, errors.New("expected a read-only catalog transaction")
+		}
+	}
+	for i := 0; ; i++ {
+		call := ctx
+		var cancel context.CancelFunc
+		if i < 3 && len(s.kv.Endpoints()) > 1 {
+			call, cancel = context.WithTimeout(ctx, 300*time.Millisecond)
+		}
+		r, err := s.kv.Txn(call).If(s.matchesNetwork()).Then(ops...).Commit()
+		if cancel != nil {
+			cancel()
+			if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, rpctypes.ErrNoLeader)) {
+				continue
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !r.Succeeded {
+			return nil, errNetworkChanged
+		}
+		return r, nil
+	}
+}
+
 func (s *Store) get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
-	r, err := s.kv.Txn(ctx).If(s.matchesNetwork()).Then(clientv3.OpGet(key, opts...)).Commit()
+	r, err := s.read(ctx, clientv3.OpGet(key, opts...))
 	if err != nil {
 		return nil, err
-	}
-	if !r.Succeeded {
-		return nil, errNetworkChanged
 	}
 	return (*clientv3.GetResponse)(r.Responses[0].GetResponseRange()), nil
 }

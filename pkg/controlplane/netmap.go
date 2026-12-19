@@ -108,12 +108,9 @@ func (s *Store) initNetwork(ctx context.Context, duration time.Duration) error {
 // readNetwork reads the clock and any requested candidate records at one revision.
 func (s *Store) readNetwork(ctx context.Context, ops ...clientv3.Op) (epochClock, *clientv3.TxnResponse, error) {
 	var clock epochClock
-	res, err := s.kv.Txn(ctx).If(s.matchesNetwork()).Then(append([]clientv3.Op{clientv3.OpGet(s.prefix + clockKey)}, ops...)...).Commit()
+	res, err := s.read(ctx, append([]clientv3.Op{clientv3.OpGet(s.prefix + clockKey)}, ops...)...)
 	if err != nil {
 		return clock, nil, err
-	}
-	if !res.Succeeded {
-		return clock, nil, errNetworkChanged
 	}
 	kvs := res.Responses[0].GetResponseRange().Kvs
 	if len(kvs) == 0 {
