@@ -24,6 +24,7 @@ func TestRemainingQuota(t *testing.T) {
 func TestEtcdQuotas(t *testing.T) {
 	ctx := t.Context()
 	s := catalogStore(t)
+	objects := s.Objects(0)
 	owner := usertest.User()
 	first, second, other := cidtest.ID(), cidtest.ID(), cidtest.ID()
 	put := func(key, val string) {
@@ -33,14 +34,14 @@ func TestEtcdQuotas(t *testing.T) {
 	}
 	check := func(soft, hard uint64) {
 		t.Helper()
-		actualSoft, actualHard, err := s.AvailableQuotasLeft(first, owner.ID)
+		actualSoft, actualHard, err := objects.AvailableQuotasLeft(first, owner.ID)
 		require.NoError(t, err)
 		require.Equal(t, soft, actualSoft)
 		require.Equal(t, hard, actualHard)
 	}
 	unavailable := func() {
 		t.Helper()
-		_, _, err := s.AvailableQuotasLeft(first, owner.ID)
+		_, _, err := objects.AvailableQuotasLeft(first, owner.ID)
 		require.Error(t, err)
 	}
 	bucket := s.prefix + "quotas/containers/" + first.String()
@@ -97,12 +98,13 @@ func TestEtcdQuotas(t *testing.T) {
 		unavailable()
 	}
 	s.id = "wrong"
-	_, _, err = s.AvailableQuotasLeft(first, owner.ID)
+	_, _, err = objects.AvailableQuotasLeft(first, owner.ID)
 	require.ErrorIs(t, err, errNetworkChanged)
 }
 
 func TestQuotaReportIntegrity(t *testing.T) {
 	s := catalogStore(t)
+	objects := s.Objects(0)
 	ctx := t.Context()
 	node := netmaptest.NodeInfo()
 	require.NoError(t, s.AddPeer(node))
@@ -130,7 +132,7 @@ func TestQuotaReportIntegrity(t *testing.T) {
 			}
 			_, err = s.kv.Put(t.Context(), base+"current", tc.pages, etcd.WithLease(lease.ID))
 			require.NoError(t, err)
-			_, _, err = s.AvailableQuotasLeft(id, owner)
+			_, _, err = objects.AvailableQuotasLeft(id, owner)
 			require.Error(t, err)
 		})
 	}
@@ -140,14 +142,14 @@ func TestQuotaReportIntegrity(t *testing.T) {
 	}
 	report[len(report)-1] = ContainerUsage{ID: id, Bytes: 15}
 	require.NoError(t, s.PublishUsage(ctx, node.PublicKey(), report))
-	_, hard, err := s.AvailableQuotasLeft(id, owner)
+	_, hard, err := objects.AvailableQuotasLeft(id, owner)
 	require.NoError(t, err)
 	require.EqualValues(t, 85, hard)
 	current, err := s.kv.Get(ctx, base+"current")
 	require.NoError(t, err)
 	_, err = s.kv.Delete(ctx, fmt.Sprintf("%spages/%d/1", base, current.Kvs[0].Lease))
 	require.NoError(t, err)
-	_, _, err = s.AvailableQuotasLeft(id, owner)
+	_, _, err = objects.AvailableQuotasLeft(id, owner)
 	require.Error(t, err)
 }
 

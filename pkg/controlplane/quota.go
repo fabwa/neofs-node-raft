@@ -44,18 +44,9 @@ func remainingQuota(limit, taken uint64) uint64 {
 	return limit - min(limit, taken)
 }
 
-// EnforceContainerOwnerQuotas tells the upload validator to charge the
-// container owner even when a different account uploads the object.
-func (*Store) EnforceContainerOwnerQuotas() bool { return true }
-
 // AvailableQuotasLeft returns remaining physical bytes, including replicas.
-// This is report-based accounting, not a reservation for concurrent uploads.
-func (s *Store) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
-	return s.Objects(0).AvailableQuotasLeft(id, owner)
-}
-
-// AvailableQuotasLeft reports unavailable accounting when a partition prevents
-// checking leased usage reports. The upload validator logs the error and proceeds.
+// Leased usage reports require quorum. If accounting is unavailable the upload
+// validator logs the error and proceeds.
 func (o ObjectSource) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
 	s := o.store
 	ctx, cancel := s.request()
