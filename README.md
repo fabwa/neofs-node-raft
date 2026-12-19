@@ -135,6 +135,9 @@ See [config/example](config/example) for configuration notes.
 
 # Private network
 
+For a fresh private deployment with trusted storage nodes, see the
+[experimental etcd setup](docs/etcd.md). It runs without a blockchain or Inner Ring.
+
 If you're planning on NeoFS development take a look at `dev-env` directory.
 To develop applications using NeoFS we recommend more light-weight
 [neofs-aio](https://github.com/nspcc-dev/neofs-aio) container. If you really
