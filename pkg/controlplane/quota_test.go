@@ -121,13 +121,14 @@ func TestQuotaReportIntegrity(t *testing.T) {
 		{"wrong page count", "0", "[{}]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l, err := s.kv.Grant(ctx, 15)
+			lease, err := s.kv.Grant(t.Context(), usageLeaseSeconds)
 			require.NoError(t, err)
 			if tc.page != "" {
-				_, err = s.kv.Put(ctx, fmt.Sprintf("%spages/%d/0", base, l.ID), tc.page, etcd.WithLease(l.ID))
+				pageKey := fmt.Sprintf("%spages/%d/0", base, lease.ID)
+				_, err = s.kv.Put(t.Context(), pageKey, tc.page, etcd.WithLease(lease.ID))
 				require.NoError(t, err)
 			}
-			_, err = s.kv.Put(ctx, base+"current", tc.pages, etcd.WithLease(l.ID))
+			_, err = s.kv.Put(t.Context(), base+"current", tc.pages, etcd.WithLease(lease.ID))
 			require.NoError(t, err)
 			_, _, err = s.AvailableQuotasLeft(id, owner)
 			require.Error(t, err)
