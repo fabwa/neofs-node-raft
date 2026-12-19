@@ -23,16 +23,13 @@ const (
 
 // Store scopes all network state to one etcd namespace. The caller owns the client.
 type Store struct {
-	quotaUsage        quotaUsageCache
-	floor             revisionFloor
-	ctx               context.Context
-	kv                *clientv3.Client
-	prefix            string
-	id                string
-	magic             uint32
-	maxObjectSize     uint64
-	tombstoneLifetime uint64
-	cleanupThreshold  uint64
+	quotaUsage quotaUsageCache
+	floor      revisionFloor
+	ctx        context.Context
+	kv         *clientv3.Client
+	prefix     string
+	id         string
+	settings   NetworkSettings
 }
 
 func (s *Store) request() (context.Context, context.CancelFunc) {
@@ -110,13 +107,14 @@ func (s *Store) get(ctx context.Context, key string, opts ...clientv3.OpOption) 
 
 // Open creates the network on first use, or verifies the parameters stored
 // by its first member. The magic number scopes both keys and request signatures.
-func Open(ctx context.Context, kv *clientv3.Client, magic uint32, duration time.Duration, maxObjectSize, tombstoneLifetime, cleanupThreshold uint64) (*Store, error) {
+func Open(ctx context.Context, kv *clientv3.Client, settings NetworkSettings) (*Store, error) {
 	s := &Store{
-		ctx: ctx, kv: kv, prefix: fmt.Sprintf("/neofs/v1/%d/", magic),
-		magic: magic, maxObjectSize: maxObjectSize, tombstoneLifetime: tombstoneLifetime,
-		cleanupThreshold: cleanupThreshold,
+		ctx:      ctx,
+		kv:       kv,
+		prefix:   fmt.Sprintf("/neofs/v1/%d/", settings.Magic),
+		settings: settings,
 	}
-	if err := s.initNetwork(ctx, duration); err != nil {
+	if err := s.initNetwork(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -194,7 +192,7 @@ func (s *Store) FollowDeletions(ctx context.Context, remove func(context.Context
 func (s *Store) NetworkID() string { return s.id }
 
 // MaxObjectSize is the negotiated object size limit in bytes.
-func (s *Store) MaxObjectSize() uint64 { return s.maxObjectSize }
+func (s *Store) MaxObjectSize() uint64 { return s.settings.MaxObjectSize }
 
 // TombstoneLifetime is the retention interval in seconds.
-func (s *Store) TombstoneLifetime() uint64 { return s.tombstoneLifetime }
+func (s *Store) TombstoneLifetime() uint64 { return s.settings.TombstoneLifetime }

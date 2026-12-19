@@ -29,7 +29,8 @@ const (
 	previousSnapshots = 10 // netmap contract DefaultSnapshotCount
 )
 
-type networkSettings struct {
+// NetworkSettings holds the parameters all nodes must agree on when joining.
+type NetworkSettings struct {
 	Magic             uint32
 	Duration          time.Duration
 	MaxObjectSize     uint64
@@ -38,7 +39,7 @@ type networkSettings struct {
 }
 
 type epochClock struct {
-	networkSettings
+	NetworkSettings
 	Epoch   uint64
 	Next    time.Time
 	Version uint64
@@ -60,20 +61,18 @@ func snapshot(epoch, version uint64, nodes []netmap.NodeInfo) string {
 
 // initNetwork initializes the shared schedule once. A joining node must agree
 // on network settings and must not reset the epoch or postpone a pending tick.
-func (s *Store) initNetwork(ctx context.Context, duration time.Duration) error {
-	if duration <= 0 {
+func (s *Store) initNetwork(ctx context.Context) error {
+	if s.settings.Duration <= 0 {
 		return errors.New("epoch duration must be positive")
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	id := uuid.NewString()
 	clock := epochClock{
-		networkSettings: networkSettings{
-			Magic: s.magic, Duration: duration,
-			MaxObjectSize: s.maxObjectSize, TombstoneLifetime: s.tombstoneLifetime,
-			CleanupThreshold: s.cleanupThreshold,
-		},
-		Epoch: 1, MapEpochs: []uint64{0}, Next: time.Now().UTC().Add(duration),
+		NetworkSettings: s.settings,
+		Epoch:           1,
+		MapEpochs:       []uint64{0},
+		Next:            time.Now().UTC().Add(s.settings.Duration),
 	}
 	data, err := json.Marshal(clock)
 	if err != nil {
@@ -106,8 +105,8 @@ func (s *Store) initNetwork(ctx context.Context, duration time.Duration) error {
 	if len(existing.MapEpochs) == 0 {
 		return errors.New("missing netmap history")
 	}
-	if existing.networkSettings != clock.networkSettings {
-		return fmt.Errorf("incompatible network settings: have %+v, requested %+v", existing.networkSettings, clock.networkSettings)
+	if existing.NetworkSettings != s.settings {
+		return fmt.Errorf("incompatible network settings: have %+v, requested %+v", existing.NetworkSettings, s.settings)
 	}
 	s.id = string(identity[0].Value)
 	return nil

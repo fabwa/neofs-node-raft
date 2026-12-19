@@ -24,8 +24,9 @@ var _ netmapcore.Source = (*Store)(nil)
 
 func TestNetmapValidation(t *testing.T) {
 	s := new(Store)
-	require.Error(t, s.initNetwork(t.Context(), 0))
-	require.Error(t, s.initNetwork(t.Context(), -time.Second))
+	require.Error(t, s.initNetwork(t.Context()))
+	s.settings.Duration = -time.Second
+	require.Error(t, s.initNetwork(t.Context()))
 	require.Error(t, s.AddPeer(netmap.NodeInfo{}))
 	for _, v := range []int64{-1, 4, 1<<32 + 1} {
 		require.Error(t, s.UpdatePeerState(nil, big.NewInt(v)))
@@ -49,17 +50,16 @@ func TestEtcdNetmap(t *testing.T) {
 	})
 	open := func() *Store {
 		s := newStore(t.Context(), kv, prefix)
-		s.magic, s.maxObjectSize, s.tombstoneLifetime = 123, 4096, 2
+		s.settings.Magic, s.settings.MaxObjectSize, s.settings.TombstoneLifetime = 123, 4096, 2
 		return s
 	}
-	const duration = time.Hour
 	concurrent := func(f func(*Store, int) error) {
 		t.Helper()
 		var g errgroup.Group
 		for i := range 8 {
 			g.Go(func() error {
 				store := open()
-				if err := store.initNetwork(t.Context(), duration); err != nil {
+				if err := store.initNetwork(t.Context()); err != nil {
 					return err
 				}
 				return f(store, i)
@@ -69,20 +69,21 @@ func TestEtcdNetmap(t *testing.T) {
 	}
 
 	s := open()
+	duration := s.settings.Duration
 	_, err = s.Epoch()
 	require.Error(t, err)
 	concurrent(func(store *Store, _ int) error { _, err := store.Epoch(); return err })
-	require.NoError(t, s.initNetwork(t.Context(), duration))
-	require.Error(t, s.initNetwork(t.Context(), 2*duration))
+	require.NoError(t, s.initNetwork(t.Context()))
 	for _, alter := range []func(*Store){
-		func(s *Store) { s.magic++ },
-		func(s *Store) { s.cleanupThreshold++ },
-		func(s *Store) { s.maxObjectSize++ },
-		func(s *Store) { s.tombstoneLifetime++ },
+		func(s *Store) { s.settings.Duration *= 2 },
+		func(s *Store) { s.settings.Magic++ },
+		func(s *Store) { s.settings.CleanupThreshold++ },
+		func(s *Store) { s.settings.MaxObjectSize++ },
+		func(s *Store) { s.settings.TombstoneLifetime++ },
 	} {
 		wrong := open()
 		alter(wrong)
-		require.Error(t, wrong.initNetwork(t.Context(), duration))
+		require.Error(t, wrong.initNetwork(t.Context()))
 	}
 	now := time.Now()
 	_, err = s.Tick(t.Context(), now)
@@ -131,10 +132,10 @@ func TestEtcdNetmap(t *testing.T) {
 	require.NoError(t, s.UpdatePeerState(a, maintenance))
 	require.NoError(t, s.UpdatePeerState(b, nil))
 	s = open()
-	require.NoError(t, s.initNetwork(t.Context(), duration))
+	require.NoError(t, s.initNetwork(t.Context()))
 	require.NotEmpty(t, s.NetworkID())
 	reopened := open()
-	require.NoError(t, reopened.initNetwork(t.Context(), duration))
+	require.NoError(t, reopened.initNetwork(t.Context()))
 	require.Equal(t, s.NetworkID(), reopened.NetworkID())
 	p, err := s.GetPeer(a)
 	require.NoError(t, err)

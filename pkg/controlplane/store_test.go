@@ -18,7 +18,12 @@ import (
 
 // newStore isolates a test network under its own key prefix.
 func newStore(ctx context.Context, kv *etcd.Client, prefix string) *Store {
-	return &Store{ctx: ctx, kv: kv, cleanupThreshold: 3, prefix: strings.TrimRight(prefix, "/") + "/"}
+	return &Store{
+		ctx:      ctx,
+		kv:       kv,
+		settings: NetworkSettings{CleanupThreshold: 3, Duration: time.Hour},
+		prefix:   strings.TrimRight(prefix, "/") + "/",
+	}
 }
 
 // With a compaction or outage between the initial scan and the watch, the

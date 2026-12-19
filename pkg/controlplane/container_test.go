@@ -52,7 +52,7 @@ func catalogStore(t *testing.T) *Store {
 		require.NoError(t, err)
 		require.NoError(t, kv.Close())
 	})
-	require.NoError(t, s.initNetwork(t.Context(), time.Hour))
+	require.NoError(t, s.initNetwork(t.Context()))
 	return s
 }
 
@@ -158,7 +158,7 @@ func TestCatalogSignedWrites(t *testing.T) {
 			Body:       &pc.SetAttributeV2Request_Body{ContainerId: id.ProtoMessage(), ContainerRevision: 1, Attribute: "S3_TAGS", Value: val},
 			MetaHeader: catalogMeta(),
 		}
-		vh, err := neofscrypto.SignRequest(owner.RFC6979, update, uint64(s.magic), pc.ContainerService_SetAttributeV2_FullMethodName, nil)
+		vh, err := neofscrypto.SignRequest(owner.RFC6979, update, uint64(s.settings.Magic), pc.ContainerService_SetAttributeV2_FullMethodName, nil)
 		require.NoError(t, err)
 		update.VerifyHeader = vh
 		raw, err := proto.Marshal(update)
@@ -204,7 +204,6 @@ func TestCatalogSession(t *testing.T) {
 
 func TestCatalogLegacySessionAndLock(t *testing.T) {
 	s := catalogStore(t)
-	require.NoError(t, s.initNetwork(t.Context(), time.Hour))
 	owner, delegate := usertest.User(), usertest.User()
 	var tok session.Container
 	tok.SetID(uuid.New())
@@ -227,7 +226,7 @@ func putSignedContainer(t *testing.T, s *Store, owner usertest.UserSigner, c con
 	t.Helper()
 	ctx := t.Context()
 	req := &pc.PutRequest{Body: &pc.PutRequest_Body{Container: c.ProtoMessage(), Eacl: table.ProtoMessage()}, MetaHeader: catalogMeta()}
-	vh, err := neofscrypto.SignRequest(owner.RFC6979, req, uint64(s.magic), pc.ContainerService_Put_FullMethodName, nil)
+	vh, err := neofscrypto.SignRequest(owner.RFC6979, req, uint64(s.settings.Magic), pc.ContainerService_Put_FullMethodName, nil)
 	require.NoError(t, err)
 	req.VerifyHeader = vh
 	sig := vh.RequestSignature
@@ -257,7 +256,7 @@ func TestCatalogEACLReplay(t *testing.T) {
 			Body:       &pc.SetExtendedACLRequest_Body{Eacl: table.ProtoMessage(), ContainerRevision: rev},
 			MetaHeader: catalogMeta(),
 		}
-		vh, err := neofscrypto.SignRequest(owner.RFC6979, req, uint64(s.magic), pc.ContainerService_SetExtendedACL_FullMethodName, nil)
+		vh, err := neofscrypto.SignRequest(owner.RFC6979, req, uint64(s.settings.Magic), pc.ContainerService_SetExtendedACL_FullMethodName, nil)
 		require.NoError(t, err)
 		req.VerifyHeader = vh
 		raw, err := proto.Marshal(req)

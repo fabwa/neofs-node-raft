@@ -123,7 +123,7 @@ func verifyContainerRequest[B enc.Message](s *Store, a containerAuth, req neofsc
 	if !bytes.Equal(token, a.token) {
 		return errors.New("inconsistent container session")
 	}
-	return neofscrypto.VerifyRequest(req, uint64(s.magic), method, nil)
+	return neofscrypto.VerifyRequest(req, uint64(s.settings.Magic), method, nil)
 }
 
 func checkRevision(c container.Container, rev uint64) error {

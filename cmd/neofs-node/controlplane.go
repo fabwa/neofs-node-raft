@@ -57,8 +57,13 @@ func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 	// The signal context ends before gRPC drains. Keep catalog requests alive
 	// until the API closers have finished and the client is closed.
 	c.onShutdown(func() { _ = kv.Close() })
-	plane, err := controlplane.Open(kv.Ctx(), kv, settings.Magic, settings.EpochDuration,
-		settings.MaxObjectSize, settings.TombstoneLifetime, settings.CleanupThreshold)
+	plane, err := controlplane.Open(kv.Ctx(), kv, controlplane.NetworkSettings{
+		Magic:             settings.Magic,
+		Duration:          settings.EpochDuration,
+		MaxObjectSize:     settings.MaxObjectSize,
+		TombstoneLifetime: settings.TombstoneLifetime,
+		CleanupThreshold:  settings.CleanupThreshold,
+	})
 	fatalOnErrDetails("open control plane", err)
 	ns := newNetworkState(c.log, uint64(settings.Magic))
 	ns.updateEpochDuration(uint64(settings.EpochDuration / time.Second))
