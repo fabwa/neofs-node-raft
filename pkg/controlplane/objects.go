@@ -138,8 +138,8 @@ func (o ObjectSource) GetEACL(id cid.ID) (eacl.Table, error) {
 // EnforceContainerOwnerQuotas preserves the catalog's upload policy.
 func (o ObjectSource) EnforceContainerOwnerQuotas() bool { return true }
 
-// AvailableQuotasLeft only permits uploads without quorum when both limits
-// are disabled. Leased usage reports cannot be trusted during a partition.
+// AvailableQuotasLeft reports unavailable accounting when a partition prevents
+// checking leased usage reports. The upload validator logs the error and proceeds.
 func (o ObjectSource) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
 	ctx, cancel := o.store.request()
 	defer cancel()

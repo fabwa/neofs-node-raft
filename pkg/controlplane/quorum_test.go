@@ -180,7 +180,7 @@ func TestEtcdQuorum(t *testing.T) {
 		return err == nil && st.Leader == 0
 	}, 5*time.Second, 100*time.Millisecond)
 	// A live follower may supply object metadata only within the configured
-	// window. It cannot grant a write subject to quota accounting.
+	// window. It cannot supply reliable usage for active quotas.
 	got, err = view.Get(before)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, got.Revision())

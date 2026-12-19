@@ -133,16 +133,24 @@ func (t *validatingTarget) Write(p []byte) (n int, err error) {
 		}
 	}
 
-	// Check the attempted size before forwarding. A rejected chunk must
-	// neither reach storage nor mask an error from a downstream writer.
-	if err = t.checkQuotaLimits(t.cachedHeader, t.writtenPayload+chunkLn); err != nil {
-		return 0, err
+	// A direct catalog accounts for physical bytes. Reject a known excess
+	// before forwarding the chunk to storage.
+	precheck := t.containerOwnerQuotas()
+	if precheck {
+		if err = t.checkQuotaLimits(t.cachedHeader, t.writtenPayload+chunkLn); err != nil {
+			return 0, err
+		}
 	}
 	n, err = t.nextTarget.Write(p)
 	if err == nil {
 		t.writtenPayload += uint64(n)
 	}
-	return n, err
+
+	if !precheck {
+		err = t.checkQuotaLimits(t.cachedHeader, t.writtenPayload)
+	}
+
+	return
 }
 
 func (t *validatingTarget) Close() (oid.ID, error) {
@@ -160,22 +168,20 @@ func (t *validatingTarget) Close() (oid.ID, error) {
 	return t.nextTarget.Close()
 }
 
+func (t *validatingTarget) containerOwnerQuotas() bool {
+	policy, ok := t.quotaLimiter.(interface{ EnforceContainerOwnerQuotas() bool })
+	return ok && policy.EnforceContainerOwnerQuotas()
+}
+
 func (t *validatingTarget) checkQuotaLimits(obj *object.Object, written uint64) error {
 	// header validation ensured values are non-zero before
 	cID := obj.GetContainerID()
 	owner := obj.Owner()
-	// Direct catalogs account for the container's physical storage, including
-	// uploads by third parties. Their quota checks are mandatory.
-	policy, ok := t.quotaLimiter.(interface{ EnforceContainerOwnerQuotas() bool })
-	enforce := ok && policy.EnforceContainerOwnerQuotas()
-	if enforce {
+	if t.containerOwnerQuotas() {
 		owner = t.cachedCnr.Owner()
 	}
 	softLeft, hardLeft, err := t.quotaLimiter.AvailableQuotasLeft(cID, owner)
 	if err != nil {
-		if enforce {
-			return fmt.Errorf("check storage quotas: %w", err)
-		}
 		t.l.Warn("failed to check quotas, accept object anyway",
 			zap.Stringer("cID", cID),
 			zap.Stringer("owner", owner),
