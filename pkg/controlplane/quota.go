@@ -13,8 +13,6 @@ import (
 	"sync"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
-	"github.com/nspcc-dev/neofs-sdk-go/netmap"
-	protoencoding "github.com/nspcc-dev/neofs-sdk-go/proto/encoding"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	etcd "go.etcd.io/etcd/client/v3"
@@ -47,7 +45,7 @@ func remainingQuota(limit, taken uint64) uint64 {
 }
 
 // EnforceContainerOwnerQuotas tells the upload validator to charge the
-// container owner and reject uploads if the accounting data is unavailable.
+// container owner even when a different account uploads the object.
 func (*Store) EnforceContainerOwnerQuotas() bool { return true }
 
 // AvailableQuotasLeft returns remaining physical bytes, including replicas.
@@ -86,7 +84,7 @@ func (o ObjectSource) availableQuotasLeft(ctx context.Context, id cid.ID, owner 
 	if local {
 		return 0, 0, errors.New("quota accounting requires catalog quorum")
 	}
-	used, total, err := s.quotaTaken(ctx, clock.Epoch, res.Header.Revision, id, owner, account != (quota{}))
+	used, total, err := s.quotaTaken(ctx, clock.Version, res.Header.Revision, id, owner, account != (quota{}))
 	if err != nil {
 		return 0, 0, fmt.Errorf("read quota usage: %w", err)
 	}
@@ -104,7 +102,7 @@ type quotaUsageCache struct {
 	users      map[user.ID]uint64
 }
 
-func (s *Store) quotaTaken(ctx context.Context, epoch uint64, rev int64, id cid.ID, owner user.ID, chargeUser bool) (uint64, uint64, error) {
+func (s *Store) quotaTaken(ctx context.Context, version uint64, rev int64, id cid.ID, owner user.ID, chargeUser bool) (uint64, uint64, error) {
 	cache := &s.quotaUsage
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -112,7 +110,7 @@ func (s *Store) quotaTaken(ctx context.Context, epoch uint64, rev int64, id cid.
 		return 0, 0, err
 	}
 	if cache.revision != rev {
-		usage, err := s.readUsage(ctx, epoch, rev)
+		usage, err := s.readUsage(ctx, version, rev)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -154,20 +152,13 @@ func addUsage(a, b uint64) uint64 {
 	return a + min(math.MaxUint64-a, b)
 }
 
-func (s *Store) readUsage(ctx context.Context, epoch uint64, rev int64) (map[cid.ID]uint64, error) {
-	r, err := s.get(ctx, s.snapshotKey(epoch), etcd.WithRev(rev))
+func (s *Store) readUsage(ctx context.Context, version uint64, rev int64) (map[cid.ID]uint64, error) {
+	m, err := s.readVersion(ctx, version, etcd.WithRev(rev))
 	if err != nil {
 		return nil, err
 	}
-	if len(r.Kvs) != 1 {
-		return nil, errors.New("missing netmap snapshot")
-	}
-	var m netmap.NetMap
-	if err = protoencoding.Unmarshal(r.Kvs[0].Value, &m); err != nil {
-		return nil, err
-	}
-	if m.Epoch() != epoch || m.Version() != epoch || len(m.Nodes()) == 0 {
-		return nil, errors.New("empty or inconsistent netmap")
+	if len(m.Nodes()) == 0 {
+		return nil, errors.New("empty netmap")
 	}
 	usage := make(map[cid.ID]uint64)
 	for _, n := range m.Nodes() {

@@ -61,6 +61,10 @@ func TestEtcdQuotas(t *testing.T) {
 	unavailable() // missing member b
 	require.NoError(t, s.PublishUsage(ctx, b.PublicKey(), nil))
 	check(40, 70)
+	// A new epoch without a membership change still uses the same reports.
+	_, err = s.Tick(ctx, time.Now().Add(4*time.Hour))
+	require.NoError(t, err)
+	check(40, 70)
 	require.NoError(t, s.PublishUsage(ctx, b.PublicKey(), []ContainerUsage{{ID: first, Bytes: 10}}))
 	check(30, 60)
 	put(s.ownerKey(owner.ID, first), "")

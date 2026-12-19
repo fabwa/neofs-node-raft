@@ -62,8 +62,13 @@ func (c *Config) Normalize() {
 	for _, field := range fields {
 		field.Normalize()
 	}
-	if len(c.ControlPlane.Endpoints) > 0 && !c.IsSet("control_plane.object_grace_period") {
-		c.ControlPlane.ObjectGracePeriod = time.Minute
+	if len(c.ControlPlane.Endpoints) > 0 {
+		if !c.IsSet("control_plane.object_grace_period") {
+			c.ControlPlane.ObjectGracePeriod = time.Minute
+		}
+		if !c.IsSet("control_plane.cleanup_threshold") {
+			c.ControlPlane.CleanupThreshold = 3
+		}
 	}
 	c.Prometheus.Normalize(serviceconfig.MetricsAddressDefault)
 	for i := range c.GRPC {

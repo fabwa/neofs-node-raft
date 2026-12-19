@@ -21,11 +21,11 @@ import (
 var ErrPeerNotFound = errors.New("netmap candidate not found")
 
 const (
-	identityKey  = "network/id"
-	clockKey     = "network/clock"
-	peerPrefix   = "network/peers/"
-	peerChange   = "network/changed"
-	peerLifetime = 3 // epochs since last registration or heartbeat
+	identityKey       = "network/id"
+	clockKey          = "network/clock"
+	peerPrefix        = "network/peers/"
+	peerChange        = "network/changed"
+	previousSnapshots = 10 // netmap contract DefaultSnapshotCount
 )
 
 type networkSettings struct {
@@ -33,22 +33,26 @@ type networkSettings struct {
 	Duration          time.Duration
 	MaxObjectSize     uint64
 	TombstoneLifetime uint64
+	CleanupThreshold  uint64
 }
 
 type epochClock struct {
 	networkSettings
-	Epoch uint64
-	Next  time.Time
+	Epoch   uint64
+	Next    time.Time
+	Version uint64
+	// First epoch of each retained map, oldest to newest.
+	MapEpochs []uint64
 }
 
-func (s *Store) snapshotKey(epoch uint64) string {
-	return s.prefix + "network/maps/" + strconv.FormatUint(epoch, 10)
+func (s *Store) snapshotKey(version uint64) string {
+	return s.prefix + "network/maps/" + strconv.FormatUint(version, 10)
 }
 
-func snapshot(epoch uint64, nodes []netmap.NodeInfo) string {
+func snapshot(epoch, version uint64, nodes []netmap.NodeInfo) string {
 	var m netmap.NetMap
 	m.SetEpoch(epoch)
-	m.SetVersion(epoch)
+	m.SetVersion(version)
 	m.SetNodes(nodes)
 	return string(protoencoding.Marshal(m))
 }
@@ -66,8 +70,9 @@ func (s *Store) initNetwork(ctx context.Context, duration time.Duration) error {
 		networkSettings: networkSettings{
 			Magic: s.magic, Duration: duration,
 			MaxObjectSize: s.maxObjectSize, TombstoneLifetime: s.tombstoneLifetime,
+			CleanupThreshold: s.cleanupThreshold,
 		},
-		Epoch: 1, Next: time.Now().UTC().Add(duration),
+		Epoch: 1, MapEpochs: []uint64{0}, Next: time.Now().UTC().Add(duration),
 	}
 	data, err := json.Marshal(clock)
 	if err != nil {
@@ -79,8 +84,7 @@ func (s *Store) initNetwork(ctx context.Context, duration time.Duration) error {
 		clientv3.Compare(clientv3.Version(s.prefix+identityKey), "=", 0),
 	).Then(clientv3.OpPut(key, string(data)),
 		clientv3.OpPut(s.prefix+identityKey, id),
-		clientv3.OpPut(s.snapshotKey(0), snapshot(0, nil)),
-		clientv3.OpPut(s.snapshotKey(1), snapshot(1, nil))).
+		clientv3.OpPut(s.snapshotKey(0), snapshot(0, 0, nil))).
 		Else(clientv3.OpGet(key), clientv3.OpGet(s.prefix+identityKey)).Commit()
 	if err != nil {
 		return err
@@ -97,6 +101,9 @@ func (s *Store) initNetwork(ctx context.Context, duration time.Duration) error {
 	var existing epochClock
 	if err := json.Unmarshal(settings[0].Value, &existing); err != nil {
 		return err
+	}
+	if len(existing.MapEpochs) == 0 {
+		return errors.New("missing netmap history")
 	}
 	if existing.networkSettings != clock.networkSettings {
 		return fmt.Errorf("incompatible network settings: have %+v, requested %+v", existing.networkSettings, clock.networkSettings)
@@ -137,36 +144,68 @@ func (s *Store) Epoch() (uint64, error) {
 
 // NetMap returns the latest committed snapshot.
 func (s *Store) NetMap() (*netmap.NetMap, error) {
-	epoch, err := s.Epoch()
+	ctx, cancel := s.request()
+	defer cancel()
+	clock, _, err := s.readNetwork(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.GetNetMapByEpoch(epoch)
+	return s.readMap(ctx, clock.Version, clock.Epoch)
 }
 
-// NetmapByVersion returns a historical snapshot by its version.
-func (s *Store) NetmapByVersion(version uint64) (*netmap.NetMap, error) {
-	return s.GetNetMapByEpoch(version)
-}
-
-// GetNetMapByEpoch reads an immutable snapshot. The snapshot is a separate
-// key, so compacting etcd's revision history does not remove older maps.
+// GetNetMapByEpoch returns the version in force during the requested epoch.
 func (s *Store) GetNetMapByEpoch(epoch uint64) (*netmap.NetMap, error) {
 	ctx, cancel := s.request()
 	defer cancel()
-	res, err := s.get(ctx, s.snapshotKey(epoch))
+	clock, _, err := s.readNetwork(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if epoch <= clock.Epoch {
+		version := clock.Version
+		for i := len(clock.MapEpochs) - 1; i >= 0; i-- {
+			if clock.MapEpochs[i] <= epoch {
+				return s.readMap(ctx, version, epoch)
+			}
+			version--
+		}
+	}
+	return nil, fmt.Errorf("netmap for epoch %d not found", epoch)
+}
+
+func (s *Store) readMap(ctx context.Context, version, epoch uint64) (*netmap.NetMap, error) {
+	m, err := s.readVersion(ctx, version)
+	if err != nil {
+		return nil, err
+	}
+	if m.Epoch() > epoch {
+		return nil, fmt.Errorf("inconsistent netmap for epoch %d", epoch)
+	}
+	m.SetEpoch(epoch)
+	return m, nil
+}
+
+// NetmapByVersion returns an immutable snapshot at its first epoch.
+func (s *Store) NetmapByVersion(version uint64) (*netmap.NetMap, error) {
+	ctx, cancel := s.request()
+	defer cancel()
+	return s.readVersion(ctx, version)
+}
+
+func (s *Store) readVersion(ctx context.Context, version uint64, opts ...clientv3.OpOption) (*netmap.NetMap, error) {
+	res, err := s.get(ctx, s.snapshotKey(version), opts...)
 	if err != nil {
 		return nil, err
 	}
 	if len(res.Kvs) == 0 {
-		return nil, fmt.Errorf("netmap for epoch %d not found", epoch)
+		return nil, fmt.Errorf("netmap version %d not found", version)
 	}
 	var m netmap.NetMap
 	if err := protoencoding.Unmarshal(res.Kvs[0].Value, &m); err != nil {
 		return nil, err
 	}
-	if m.Epoch() != epoch || m.Version() != epoch {
-		return nil, fmt.Errorf("inconsistent netmap for epoch %d", epoch)
+	if m.Version() != version {
+		return nil, fmt.Errorf("inconsistent netmap for version %d", version)
 	}
 	return &m, nil
 }
@@ -176,8 +215,8 @@ type candidate struct {
 	Node netmap.NodeInfo
 }
 
-func (c candidate) expired(epoch uint64) bool {
-	return epoch >= c.Seen && epoch-c.Seen >= peerLifetime
+func (c candidate) expired(clock epochClock) bool {
+	return clock.CleanupThreshold > 0 && clock.Epoch > c.Seen && clock.Epoch-c.Seen > clock.CleanupThreshold
 }
 
 // GetPeer returns the candidate record, including changes pending publication.
@@ -196,7 +235,7 @@ func (s *Store) GetPeer(key []byte) (netmap.NodeInfo, error) {
 	if err := json.Unmarshal(peers[0].Value, &p); err != nil {
 		return netmap.NodeInfo{}, err
 	}
-	if p.expired(clock.Epoch) {
+	if p.expired(clock) {
 		return netmap.NodeInfo{}, ErrPeerNotFound
 	}
 	return p.Node, nil
@@ -250,11 +289,14 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 			}
 		}
 		op := clientv3.OpDelete(k)
+		changed := true
 		if state != protonetmap.NodeInfo_OFFLINE {
 			if node != nil {
 				p.Node = *node
-			} else if rev == 0 || p.expired(clock.Epoch) {
+			} else if rev == 0 || p.expired(clock) {
 				return ErrPeerNotFound
+			} else {
+				changed = p.Node.ProtoMessage().State != state
 			}
 			switch state {
 			case protonetmap.NodeInfo_ONLINE:
@@ -271,14 +313,18 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 			}
 			op = clientv3.OpPut(k, string(data))
 		}
-		// The change marker also detects deletes and new registrations racing
-		// with a tick, without requiring one comparison per netmap entry.
+		// Like the netmap contract, flag all registrations and removals,
+		// but only flag a heartbeat if it changes the state.
+		ops := []clientv3.Op{op}
+		if changed {
+			ops = append(ops, clientv3.OpPut(s.prefix+peerChange, ""))
+		}
 		written, err := s.kv.Txn(ctx).If(
 			s.matchesNetwork(),
 			clientv3.Compare(clientv3.Version(blocked), "=", 0),
 			clientv3.Compare(clientv3.ModRevision(k), "=", rev),
 			clientv3.Compare(clientv3.ModRevision(s.prefix+clockKey), "<", res.Header.Revision+1),
-		).Then(op, clientv3.OpPut(s.prefix+peerChange, "")).Commit()
+		).Then(ops...).Commit()
 		if err != nil || written.Succeeded {
 			return err
 		}
@@ -293,20 +339,23 @@ func (s *Store) GetCandidates() ([]netmap.NodeInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	nodes, _, err := collectPeers(res, clock.Epoch)
+	nodes, _, _, err := collectPeers(res, clock)
 	return nodes, err
 }
 
-func collectPeers(res *clientv3.TxnResponse, epoch uint64) ([]netmap.NodeInfo, []clientv3.Op, error) {
+func collectPeers(res *clientv3.TxnResponse, clock epochClock) ([]netmap.NodeInfo, []clientv3.Op, bool, error) {
+	var expired bool
 	var nodes []netmap.NodeInfo
 	var cleanup []clientv3.Op
 	// etcd's default range order on hex-encoded keys is binary key order.
 	for _, kv := range res.Responses[1].GetResponseRange().Kvs {
 		var p candidate
 		if err := json.Unmarshal(kv.Value, &p); err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		if p.expired(epoch) {
+		if p.expired(clock) {
+			// Deferred cleanup must not trigger another map change.
+			expired = expired || clock.Epoch-p.Seen-1 == clock.CleanupThreshold
 			// Limit cleanup to stay within the default etcd transaction size.
 			// Additional expired entries are invisible and swept next epoch.
 			if len(cleanup) < 64 {
@@ -316,10 +365,10 @@ func collectPeers(res *clientv3.TxnResponse, epoch uint64) ([]netmap.NodeInfo, [
 		}
 		nodes = append(nodes, p.Node)
 	}
-	return nodes, cleanup, nil
+	return nodes, cleanup, expired, nil
 }
 
-// Tick publishes a new immutable map when the shared deadline is reached.
+// Tick advances the epoch and publishes a new map only on a membership change.
 // Every node may call Tick. The clock and map advance in a single transaction.
 func (s *Store) Tick(ctx context.Context, now time.Time) (uint64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -329,7 +378,7 @@ func (s *Store) Tick(ctx context.Context, now time.Time) (uint64, error) {
 		if err != nil || now.Before(clock.Next) {
 			return clock.Epoch, err
 		}
-		clock, res, err := s.readNetwork(ctx, clientv3.OpGet(s.prefix+peerPrefix, clientv3.WithPrefix()))
+		clock, res, err := s.readNetwork(ctx, clientv3.OpGet(s.prefix+peerPrefix, clientv3.WithPrefix()), clientv3.OpGet(s.prefix+peerChange))
 		if err != nil || now.Before(clock.Next) {
 			return clock.Epoch, err
 		}
@@ -339,19 +388,31 @@ func (s *Store) Tick(ctx context.Context, now time.Time) (uint64, error) {
 			// Avoid a burst of missed epochs expiring every node after downtime.
 			clock.Next = now.UTC().Add(clock.Duration)
 		}
-		nodes, ops, err := collectPeers(res, clock.Epoch)
+		nodes, ops, expired, err := collectPeers(res, clock)
 		if err != nil {
 			return clock.Epoch, err
+		}
+		if expired || res.Responses[2].GetResponseRange().Count != 0 {
+			clock.Version++
+			clock.MapEpochs = append(clock.MapEpochs, clock.Epoch)
+			ops = append(ops, clientv3.OpDelete(s.prefix+peerChange),
+				clientv3.OpPut(s.snapshotKey(clock.Version), snapshot(clock.Epoch, clock.Version, nodes)))
+			if clock.Version > previousSnapshots {
+				clock.MapEpochs = clock.MapEpochs[1:]
+				ops = append(ops, clientv3.OpDelete(s.snapshotKey(clock.Version-previousSnapshots-1)))
+			}
 		}
 		data, err := json.Marshal(clock)
 		if err != nil {
 			return clock.Epoch, err
 		}
-		ops = append(ops, clientv3.OpPut(s.snapshotKey(clock.Epoch), snapshot(clock.Epoch, nodes)),
-			clientv3.OpPut(s.prefix+clockKey, string(data)))
+		ops = append(ops, clientv3.OpPut(s.prefix+clockKey, string(data)))
 		written, err := s.kv.Txn(ctx).If(
 			s.matchesNetwork(),
 			clientv3.Compare(clientv3.ModRevision(s.prefix+clockKey), "<", res.Header.Revision+1),
+			// The marker covers removals. Check the range as well to avoid
+			// racing a heartbeat that keeps a candidate from expiring.
+			clientv3.Compare(clientv3.ModRevision(s.prefix+peerPrefix).WithPrefix(), "<", res.Header.Revision+1),
 			clientv3.Compare(clientv3.ModRevision(s.prefix+peerChange), "<", res.Header.Revision+1),
 		).Then(ops...).Commit()
 		if err != nil || written.Succeeded {

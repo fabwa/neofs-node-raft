@@ -32,9 +32,7 @@ func bindControlPlane(db *state.PersistentStorage, binding []byte, id string) er
 }
 
 type membership interface {
-	Epoch() (uint64, error)
 	GetCandidates() ([]netmap.NodeInfo, error)
-	NetmapByVersion(uint64) (*netmap.NetMap, error)
 	UpdatePeerState([]byte, *big.Int) error
 }
 
@@ -64,7 +62,7 @@ func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 	// The signal context ends before gRPC drains. Keep catalog requests alive
 	// until the API closers have finished and the client is closed.
 	c.onShutdown(func() { _ = kv.Close() })
-	plane, err := controlplane.Open(kv.Ctx(), kv, p.Magic, p.EpochDuration, p.MaxObjectSize, p.TombstoneLifetime)
+	plane, err := controlplane.Open(kv.Ctx(), kv, p.Magic, p.EpochDuration, p.MaxObjectSize, p.TombstoneLifetime, p.CleanupThreshold)
 	fatalOnErrDetails("open control plane", err)
 	ns := newNetworkState(c.log, uint64(p.Magic))
 	ns.updateEpochDuration(uint64(p.EpochDuration / time.Second))
@@ -117,15 +115,22 @@ func (c *cfg) refreshEpoch(ctx context.Context, now time.Time) error {
 	if err != nil || epoch <= c.CurrentEpoch() {
 		return err
 	}
-	ni, err := c.netmapLocalNodeState(epoch, epoch)
+	current, err := c.GetNetworkMap()
 	if err != nil {
 		return err
 	}
-	c.handleLocalNodeInfoFromNetwork(ni)
+	next, err := c.netMapSource.GetNetMapByEpoch(epoch)
+	if err != nil {
+		return err
+	}
+	c.handleLocalNodeInfoFromNetwork(c.cacheNetmap(next))
 	for _, h := range c.cfgNetmap.subscribers[event.TypeFromString(newEpochNotification)] {
 		h(netmapEvent.EpochChanged(epoch))
 	}
-	change := netmapEvent.NetmapChanged{Version: new(big.Int).SetUint64(epoch)}
+	if next.Version() == current.Version() {
+		return nil
+	}
+	change := netmapEvent.NetmapChanged{Version: new(big.Int).SetUint64(next.Version())}
 	for _, h := range c.cfgNetmap.subscribers[event.TypeFromString(newNetmapVersionNotification)] {
 		h(change)
 	}

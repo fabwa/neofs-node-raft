@@ -21,11 +21,15 @@ func TestPrivateObjectSettings(t *testing.T) {
 	c.plane = new(controlplane.Store)
 	c.networkState = newNetworkState(nil, 42)
 	c.networkState.epoch.Store(17)
+	var nm netmap.NetMap
+	nm.SetEpoch(17)
+	nm.SetVersion(5)
+	c.netMap.Store(nm)
 	c.networkState.epochDuration.Store(10)
 	info, err := c.GetNetworkInfo()
 	require.NoError(t, err)
 	require.EqualValues(t, 17, info.CurrentEpoch())
-	require.EqualValues(t, 17, info.NetmapVersion())
+	require.EqualValues(t, 5, info.NetmapVersion())
 
 	size, err := c.MaxObjectSize()
 	require.NoError(t, err)

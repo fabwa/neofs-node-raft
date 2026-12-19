@@ -16,6 +16,7 @@ type ControlPlane struct {
 	Magic             uint32        `mapstructure:"magic"`
 	ObjectGracePeriod time.Duration `mapstructure:"object_grace_period"`
 	EpochDuration     time.Duration `mapstructure:"epoch_duration"`
+	CleanupThreshold  uint64        `mapstructure:"cleanup_threshold"`
 	MaxObjectSize     uint64        `mapstructure:"max_object_size"`
 	TombstoneLifetime uint64        `mapstructure:"tombstone_lifetime"`
 	CA                string        `mapstructure:"ca"`

@@ -76,6 +76,7 @@ func TestEtcdNetmap(t *testing.T) {
 	require.Error(t, s.initNetwork(t.Context(), 2*duration))
 	for _, alter := range []func(*Store){
 		func(s *Store) { s.magic++ },
+		func(s *Store) { s.cleanupThreshold++ },
 		func(s *Store) { s.maxObjectSize++ },
 		func(s *Store) { s.tombstoneLifetime++ },
 	} {
@@ -90,7 +91,7 @@ func TestEtcdNetmap(t *testing.T) {
 		m, err := s.GetNetMapByEpoch(epoch)
 		require.NoError(t, err)
 		require.Equal(t, epoch, m.Epoch())
-		require.Equal(t, epoch, m.Version())
+		require.Zero(t, m.Version())
 		require.Empty(t, m.Nodes())
 	}
 	_, err = s.GetNetMapByEpoch(2)
@@ -119,6 +120,7 @@ func TestEtcdNetmap(t *testing.T) {
 	first, err := s.NetMap()
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), first.Epoch())
+	require.EqualValues(t, 1, first.Version())
 	require.Equal(t, candidates, first.Nodes())
 
 	maintenance := big.NewInt(int64(protonetmap.NodeInfo_MAINTENANCE))
@@ -155,12 +157,20 @@ func TestEtcdNetmap(t *testing.T) {
 	m, err = s.NetMap()
 	require.NoError(t, err)
 	require.Equal(t, uint64(4), m.Epoch())
+	// Last seen at epoch 1. The threshold is exclusive, so these
+	// registrations survive epoch 4 and disappear in epoch 5.
+	require.Len(t, m.Nodes(), len(nodes)-1)
+	_, err = s.Tick(t.Context(), now.Add(duration))
+	require.NoError(t, err)
+	m, err = s.NetMap()
+	require.NoError(t, err)
+	require.EqualValues(t, 5, m.Epoch())
 	require.Len(t, m.Nodes(), 1)
 	require.True(t, m.Nodes()[0].IsOnline())
 	require.Equal(t, a, m.Nodes()[0].PublicKey())
 	_, err = s.GetPeer(candidates[2].PublicKey())
 	require.ErrorIs(t, err, ErrPeerNotFound)
-	previous, err := s.NetmapByVersion(2)
+	previous, err := s.NetmapByVersion(first.Version())
 	require.NoError(t, err)
 	require.Equal(t, first, previous)
 }
@@ -202,4 +212,56 @@ func TestDecommissionedPeer(t *testing.T) {
 	require.Len(t, next.Nodes(), 1)
 	require.Equal(t, other.PublicKey(), next.Nodes()[0].PublicKey())
 	require.ErrorContains(t, s.AddPeer(node), "decommissioned")
+}
+
+func TestNetmapVersionHistory(t *testing.T) {
+	s := catalogStore(t)
+	node := netmaptest.NodeInfo()
+	require.NoError(t, s.AddPeer(node))
+	now := time.Now().Add(time.Hour)
+	tick := func() *netmap.NetMap {
+		t.Helper()
+		now = now.Add(time.Hour)
+		epoch, err := s.Tick(t.Context(), now)
+		require.NoError(t, err)
+		m, err := s.GetNetMapByEpoch(epoch)
+		require.NoError(t, err)
+		require.Equal(t, epoch, m.Epoch())
+		return m
+	}
+
+	first := tick()
+	require.EqualValues(t, 1, first.Version())
+	online := big.NewInt(int64(protonetmap.NodeInfo_ONLINE))
+	for range previousSnapshots + 2 {
+		require.NoError(t, s.UpdatePeerState(node.PublicKey(), online))
+		require.Equal(t, first.Version(), tick().Version())
+	}
+	// Every registration signals a possible address or attribute change.
+	for i := range previousSnapshots {
+		require.NoError(t, s.AddPeer(node))
+		require.EqualValues(t, i+2, tick().Version())
+	}
+	m, err := s.GetNetMapByEpoch(first.Epoch())
+	require.NoError(t, err)
+	require.Equal(t, first, m)
+	require.NoError(t, s.AddPeer(node))
+	require.EqualValues(t, previousSnapshots+2, tick().Version())
+	_, err = s.NetmapByVersion(first.Version())
+	require.Error(t, err)
+	_, err = s.GetNetMapByEpoch(first.Epoch() + 1)
+	require.Error(t, err)
+	res, err := s.kv.Get(t.Context(), s.prefix+"network/maps/", clientv3.WithPrefix(), clientv3.WithCountOnly())
+	require.NoError(t, err)
+	require.EqualValues(t, previousSnapshots+1, res.Count)
+}
+
+func TestCandidateCleanupThreshold(t *testing.T) {
+	p := candidate{Seen: 8}
+	clock := epochClock{Epoch: 10}
+	require.False(t, p.expired(clock)) // disabled
+	clock.CleanupThreshold = 2
+	require.False(t, p.expired(clock))
+	clock.Epoch++
+	require.True(t, p.expired(clock))
 }

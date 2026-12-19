@@ -22,6 +22,7 @@ func TestControlPlane(t *testing.T) {
 	cfg, err := New(WithConfigFile(path))
 	require.NoError(t, err)
 	p := cfg.ControlPlane
+	require.EqualValues(t, 3, p.CleanupThreshold)
 	require.Equal(t, 10*time.Second, p.EpochDuration)
 	require.Equal(t, 30*time.Second, p.ObjectGracePeriod)
 	require.NoError(t, p.Validate())
@@ -41,4 +42,15 @@ func TestControlPlane(t *testing.T) {
 	require.NoError(t, p.Validate())
 	p.EpochDuration = time.Millisecond
 	require.Error(t, p.Validate())
+}
+
+func TestDisableCandidateCleanup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`control_plane:
+  endpoints: ["http://127.0.0.1:2379"]
+  cleanup_threshold: 0
+`), 0600))
+	cfg, err := New(WithConfigFile(path))
+	require.NoError(t, err)
+	require.Zero(t, cfg.ControlPlane.CleanupThreshold)
 }

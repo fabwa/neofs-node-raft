@@ -26,11 +26,12 @@ type Store struct {
 	magic             uint32
 	maxObjectSize     uint64
 	tombstoneLifetime uint64
+	cleanupThreshold  uint64
 }
 
 // newStore binds a network to a namespace on a shared etcd cluster.
 func newStore(ctx context.Context, kv *clientv3.Client, prefix string) *Store {
-	return &Store{ctx: ctx, kv: kv, prefix: strings.TrimRight(prefix, "/") + "/"}
+	return &Store{ctx: ctx, kv: kv, cleanupThreshold: 3, prefix: strings.TrimRight(prefix, "/") + "/"}
 }
 
 func (s *Store) request() (context.Context, context.CancelFunc) {
@@ -108,9 +109,10 @@ func (s *Store) get(ctx context.Context, key string, opts ...clientv3.OpOption) 
 
 // Open creates the network on first use, or verifies the parameters stored
 // by its first member. The magic number scopes both keys and request signatures.
-func Open(ctx context.Context, kv *clientv3.Client, magic uint32, duration time.Duration, maxObjectSize, tombstoneLifetime uint64) (*Store, error) {
+func Open(ctx context.Context, kv *clientv3.Client, magic uint32, duration time.Duration, maxObjectSize, tombstoneLifetime, cleanupThreshold uint64) (*Store, error) {
 	s := newStore(ctx, kv, fmt.Sprintf("/neofs/v1/%d/", magic))
 	s.magic, s.maxObjectSize, s.tombstoneLifetime = magic, maxObjectSize, tombstoneLifetime
+	s.cleanupThreshold = cleanupThreshold
 	if err := s.initNetwork(ctx, duration); err != nil {
 		return nil, err
 	}

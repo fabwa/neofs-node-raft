@@ -402,15 +402,20 @@ func (c *cfg) restoreMaintenance(ni *netmap.NodeInfo, candidate func() (*netmap.
 }
 
 func getNetworkState(c *cfg) (uint64, *netmap.NodeInfo, error) {
-	epoch, err := c.membership().Epoch()
+	if c.plane != nil {
+		nm, err := c.plane.NetMap()
+		if err != nil {
+			return 0, nil, fmt.Errorf("could not init network state: %w", err)
+		}
+		return nm.Epoch(), c.cacheNetmap(nm), nil
+	}
+
+	epoch, err := c.nCli.Epoch()
 	if err != nil {
 		return 0, nil, fmt.Errorf("could not get current epoch number: %w", err)
 	}
 
-	v := epoch
-	if c.plane == nil {
-		v, err = c.nCli.NetmapVersion()
-	}
+	v, err := c.nCli.NetmapVersion()
 	if err != nil {
 		return 0, nil, fmt.Errorf("could not get current netmap version: %w", err)
 	}
@@ -431,23 +436,27 @@ func updateLocalState(c *cfg, epoch uint64, ni *netmap.NodeInfo) {
 
 func (c *cfg) netmapLocalNodeState(version, epoch uint64) (*netmap.NodeInfo, error) {
 	// calculate current network state
-	nm, err := c.membership().NetmapByVersion(version)
+	nm, err := c.nCli.NetmapByVersion(version)
 	if err != nil {
 		return nil, err
 	}
 
 	nm.SetEpoch(epoch)
 	nm.SetVersion(version)
+	return c.cacheNetmap(nm), nil
+}
+
+func (c *cfg) cacheNetmap(nm *netmap.NetMap) *netmap.NodeInfo {
 	c.netMap.Store(*nm)
 
 	nmNodes := nm.Nodes()
 	for i := range nmNodes {
 		if bytes.Equal(nmNodes[i].PublicKey(), c.binPublicKey) {
-			return &nmNodes[i], nil
+			return &nmNodes[i]
 		}
 	}
 
-	return nil, nil
+	return nil
 }
 
 // addNewEpochNotificationHandler adds handler that will be executed synchronously.
@@ -542,8 +551,11 @@ func (c *cfg) GetNetworkInfo() (netmap.NetworkInfo, error) {
 	if c.plane != nil {
 		// Advertise the epoch applied by this node, just as session creation
 		// and object validation do. A client handshake needs no quorum read.
-		epoch := c.CurrentEpoch()
-		return buildNetworkInfo(epoch, epoch, c.networkState.magicNumber, 1000, netmapClient.NetworkConfiguration{
+		nm, err := c.GetNetworkMap()
+		if err != nil {
+			return netmap.NetworkInfo{}, err
+		}
+		return buildNetworkInfo(nm.Version(), nm.Epoch(), c.networkState.magicNumber, 1000, netmapClient.NetworkConfiguration{
 			MaxObjectSize:     c.plane.MaxObjectSize(),
 			EpochDuration:     c.networkState.CurrentEpochDuration(),
 			TombstoneLifetime: c.plane.TombstoneLifetime(),
