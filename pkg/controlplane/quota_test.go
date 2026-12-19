@@ -129,7 +129,7 @@ func TestQuotaReportIntegrity(t *testing.T) {
 			}
 			_, err = s.kv.Put(ctx, base+"current", tc.pages, etcd.WithLease(l.ID))
 			require.NoError(t, err)
-			_, _, err = s.availableQuotasLeft(ctx, id, owner)
+			_, _, err = s.AvailableQuotasLeft(id, owner)
 			require.Error(t, err)
 		})
 	}

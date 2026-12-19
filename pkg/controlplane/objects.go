@@ -10,7 +10,6 @@ import (
 	"github.com/nspcc-dev/neofs-sdk-go/container"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"github.com/nspcc-dev/neofs-sdk-go/eacl"
-	"github.com/nspcc-dev/neofs-sdk-go/user"
 	etcd "go.etcd.io/etcd/client/v3"
 )
 
@@ -90,58 +89,53 @@ func (o ObjectSource) read(ctx context.Context, keys ...string) (*etcd.TxnRespon
 
 // Get resolves the descriptor. Absence on a follower must never trigger GC.
 func (o ObjectSource) Get(id cid.ID) (container.Container, error) {
-	s := o.store
-	if o.grace <= 0 {
-		return s.Get(id)
-	}
-	var c container.Container
-	ctx, cancel := s.request()
+	ctx, cancel := o.store.request()
 	defer cancel()
-	r, local, err := o.read(ctx, s.containerKey(id))
-	if err != nil {
-		return c, err
-	}
-	kvs := r.Responses[0].GetResponseRange().Kvs
-	if len(kvs) == 0 {
-		if local {
-			return c, errors.New("container unavailable on catalog follower")
-		}
-		return c, apistatus.ErrContainerNotFound
-	}
-	err = c.Unmarshal(kvs[0].Value)
-	return c, err
+	descriptor, _, err := o.loadContainer(ctx, id)
+	return descriptor, err
 }
 
-// GetEACL checks that the container still exists at the same revision as
-// the table. Deleting a container also removes its eACL.
-func (o ObjectSource) GetEACL(id cid.ID) (eacl.Table, error) {
-	s := o.store
-	if o.grace <= 0 {
-		return s.GetEACL(id)
+// Mutations use a zero-grace view to authorize against a committed revision.
+func (o ObjectSource) loadContainer(ctx context.Context, id cid.ID) (container.Container, int64, error) {
+	var descriptor container.Container
+	response, local, err := o.read(ctx, o.store.containerKey(id))
+	if err != nil {
+		return descriptor, 0, err
 	}
-	ctx, cancel := s.request()
+	records := response.Responses[0].GetResponseRange().Kvs
+	if len(records) == 0 {
+		if local {
+			return descriptor, 0, errors.New("container unavailable on catalog follower")
+		}
+		return descriptor, 0, apistatus.ErrContainerNotFound
+	}
+	err = descriptor.Unmarshal(records[0].Value)
+	return descriptor, records[0].ModRevision, err
+}
+
+// GetEACL reads the table and, when fallback is enabled, confirms that its
+// container still exists at the same revision. A missing container on a
+// follower must never be mistaken for a container with no eACL.
+func (o ObjectSource) GetEACL(id cid.ID) (eacl.Table, error) {
+	ctx, cancel := o.store.request()
 	defer cancel()
-	r, _, err := o.read(ctx, s.tableKey(id), s.containerKey(id))
+	keys := []string{o.store.tableKey(id)}
+	if o.grace > 0 {
+		keys = append(keys, o.store.containerKey(id))
+	}
+	response, _, err := o.read(ctx, keys...)
 	if err != nil {
 		return eacl.Table{}, err
 	}
-	if len(r.Responses[1].GetResponseRange().Kvs) == 0 {
+	if o.grace > 0 && len(response.Responses[1].GetResponseRange().Kvs) == 0 {
 		return eacl.Table{}, errors.New("container unavailable during eACL lookup")
 	}
-	kvs := r.Responses[0].GetResponseRange().Kvs
-	if len(kvs) == 0 {
+	records := response.Responses[0].GetResponseRange().Kvs
+	if len(records) == 0 {
 		return eacl.Table{}, apistatus.ErrEACLNotFound
 	}
-	return eacl.Unmarshal(kvs[0].Value)
+	return eacl.Unmarshal(records[0].Value)
 }
 
 // EnforceContainerOwnerQuotas preserves the catalog's upload policy.
 func (o ObjectSource) EnforceContainerOwnerQuotas() bool { return true }
-
-// AvailableQuotasLeft reports unavailable accounting when a partition prevents
-// checking leased usage reports. The upload validator logs the error and proceeds.
-func (o ObjectSource) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
-	ctx, cancel := o.store.request()
-	defer cancel()
-	return o.availableQuotasLeft(ctx, id, owner)
-}

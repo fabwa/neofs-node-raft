@@ -51,17 +51,15 @@ func (*Store) EnforceContainerOwnerQuotas() bool { return true }
 // AvailableQuotasLeft returns remaining physical bytes, including replicas.
 // This is report-based accounting, not a reservation for concurrent uploads.
 func (s *Store) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
+	return s.Objects(0).AvailableQuotasLeft(id, owner)
+}
+
+// AvailableQuotasLeft reports unavailable accounting when a partition prevents
+// checking leased usage reports. The upload validator logs the error and proceeds.
+func (o ObjectSource) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
+	s := o.store
 	ctx, cancel := s.request()
 	defer cancel()
-	return s.availableQuotasLeft(ctx, id, owner)
-}
-
-func (s *Store) availableQuotasLeft(ctx context.Context, id cid.ID, owner user.ID) (uint64, uint64, error) {
-	return s.Objects(0).availableQuotasLeft(ctx, id, owner)
-}
-
-func (o ObjectSource) availableQuotasLeft(ctx context.Context, id cid.ID, owner user.ID) (uint64, uint64, error) {
-	s := o.store
 	res, local, err := o.read(ctx, s.prefix+clockKey, s.prefix+"quotas/containers/"+id.String(), s.prefix+"quotas/users/"+owner.String())
 	if err != nil {
 		return 0, 0, err

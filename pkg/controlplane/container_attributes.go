@@ -37,7 +37,7 @@ func (s *Store) changeAttribute(ctx context.Context, id cid.ID, attr, val string
 	if uint64(time.Now().Unix()) >= until {
 		return errors.New("expired container attribute request")
 	}
-	c, rev, err := s.loadContainer(ctx, id)
+	c, rev, err := s.Objects(0).loadContainer(ctx, id)
 	if err != nil {
 		return err
 	}

@@ -63,23 +63,7 @@ func (s *Store) ResolveContainer(name string) (cid.ID, error) {
 
 // Get returns the latest committed container descriptor.
 func (s *Store) Get(id cid.ID) (container.Container, error) {
-	ctx, cancel := s.request()
-	defer cancel()
-	c, _, err := s.loadContainer(ctx, id)
-	return c, err
-}
-
-func (s *Store) loadContainer(ctx context.Context, id cid.ID) (container.Container, int64, error) {
-	var c container.Container
-	resp, err := s.get(ctx, s.containerKey(id))
-	if err != nil {
-		return c, 0, err
-	}
-	if len(resp.Kvs) == 0 {
-		return c, 0, apistatus.ErrContainerNotFound
-	}
-	err = c.Unmarshal(resp.Kvs[0].Value)
-	return c, resp.Kvs[0].ModRevision, err
+	return s.Objects(0).Get(id)
 }
 
 // List returns the owner's containers, or all containers for a zero ID.
@@ -172,7 +156,7 @@ func (s *Store) Put(ctx context.Context, c container.Container, pub, sig, token 
 
 // Delete removes the descriptor, indexes and ACL in one commit.
 func (s *Store) Delete(ctx context.Context, id cid.ID, pub, sig, token, original []byte) error {
-	c, rev, err := s.loadContainer(ctx, id)
+	c, rev, err := s.Objects(0).loadContainer(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -229,16 +213,7 @@ func (s *Store) updateContainer(ctx context.Context, id cid.ID, rev int64, m *pc
 
 // GetEACL returns the current extended ACL.
 func (s *Store) GetEACL(id cid.ID) (eacl.Table, error) {
-	ctx, cancel := s.request()
-	defer cancel()
-	r, err := s.get(ctx, s.tableKey(id))
-	if err != nil {
-		return eacl.Table{}, err
-	}
-	if len(r.Kvs) == 0 {
-		return eacl.Table{}, apistatus.ErrEACLNotFound
-	}
-	return eacl.Unmarshal(r.Kvs[0].Value)
+	return s.Objects(0).GetEACL(id)
 }
 
 func validateTable(c container.Container, id cid.ID, t eacl.Table) error {
@@ -279,7 +254,7 @@ func validateTable(c container.Container, id cid.ID, t eacl.Table) error {
 // PutEACL replaces the ACL and increments the descriptor revision atomically.
 func (s *Store) PutEACL(ctx context.Context, t eacl.Table, pub, sig, token, original []byte) error {
 	id := t.GetCID()
-	c, rev, err := s.loadContainer(ctx, id)
+	c, rev, err := s.Objects(0).loadContainer(ctx, id)
 	if err != nil {
 		return err
 	}
