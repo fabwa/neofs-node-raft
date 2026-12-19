@@ -14,6 +14,7 @@ import (
 type ControlPlane struct {
 	Endpoints         []string      `mapstructure:"endpoints"`
 	Magic             uint32        `mapstructure:"magic"`
+	ObjectGracePeriod time.Duration `mapstructure:"object_grace_period"`
 	EpochDuration     time.Duration `mapstructure:"epoch_duration"`
 	MaxObjectSize     uint64        `mapstructure:"max_object_size"`
 	TombstoneLifetime uint64        `mapstructure:"tombstone_lifetime"`
@@ -26,6 +27,9 @@ type ControlPlane struct {
 func (p ControlPlane) Validate() error {
 	if len(p.Endpoints) == 0 || p.Magic == 0 || p.MaxObjectSize == 0 || p.TombstoneLifetime == 0 {
 		return errors.New("control_plane requires endpoints, magic, max_object_size and tombstone_lifetime")
+	}
+	if p.ObjectGracePeriod < 0 {
+		return errors.New("control_plane.object_grace_period cannot be negative")
 	}
 	if p.EpochDuration < time.Second || p.EpochDuration%time.Second != 0 {
 		return errors.New("control_plane.epoch_duration must be a positive whole number of seconds")

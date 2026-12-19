@@ -66,13 +66,14 @@ func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 	fatalOnErrDetails("open control plane", err)
 	ns := newNetworkState(c.log, uint64(p.Magic))
 	ns.updateEpochDuration(uint64(p.EpochDuration / time.Second))
+	objects := plane.Objects(p.ObjectGracePeriod)
 	return basics{
 		plane:        plane,
 		key:          key,
 		binPublicKey: key.PublicKey().Bytes(),
 		networkState: ns,
-		cnrSrc:       plane,
-		eaclSrc:      plane,
+		cnrSrc:       objects,
+		eaclSrc:      objects,
 		netMapSource: newCachedNetmapStorage(ns, plane),
 	}
 }

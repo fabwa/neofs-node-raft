@@ -261,7 +261,7 @@ func initObjectService(c *cfg) {
 	validator := putsvc.WithContainerClient(c.cCli)
 	if c.plane != nil {
 		auth = c.plane
-		quotaLimiter = c.plane
+		quotaLimiter = c.plane.Objects(c.appCfg.ControlPlane.ObjectGracePeriod)
 		validator = putsvc.WithFormatValidatorChain(auth)
 	} else {
 		quotaLimiter = initQuotas(c.cCli, c.cfgObject.quotasTTL)

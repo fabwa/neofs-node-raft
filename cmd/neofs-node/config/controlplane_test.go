@@ -15,6 +15,7 @@ func TestControlPlane(t *testing.T) {
   endpoints: ["http://127.0.0.1:2379"]
   magic: 42
   epoch_duration: 10s
+  object_grace_period: 30s
   max_object_size: 8388608
   tombstone_lifetime: 604800
 `), 0600))
@@ -22,6 +23,11 @@ func TestControlPlane(t *testing.T) {
 	require.NoError(t, err)
 	p := cfg.ControlPlane
 	require.Equal(t, 10*time.Second, p.EpochDuration)
+	require.Equal(t, 30*time.Second, p.ObjectGracePeriod)
+	require.NoError(t, p.Validate())
+	p.ObjectGracePeriod = -time.Second
+	require.Error(t, p.Validate())
+	p.ObjectGracePeriod = 0
 	require.NoError(t, p.Validate())
 	for _, ep := range []string{"", "https://example.com:2379", "http://example.com:2379", "http://localhost:2379", "http://127.0.0.1:0", "http://127.0.0.1:99999", "http://127.0.0.1:2379/abc", "http://foo@127.0.0.1:2379", "tcp://127.0.0.1:2379"} {
 		bad := p

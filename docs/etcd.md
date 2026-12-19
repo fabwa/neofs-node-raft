@@ -56,6 +56,33 @@ transaction publishes one immutable netmap per epoch with version equal to
 the epoch. Candidates expire after three epochs without a heartbeat.
 NetworkInfo reports a one-second unit for SDK epoch calculations.
 
+## Object access during a catalog outage
+
+By default, the node requires a quorum for current container and eACL
+lookups. It retries stalled read-only transactions within their original
+deadline. The network information RPC reports the epoch applied locally
+by the storage node. Catalog mutations still require quorum.
+
+On a trusted network that can tolerate delayed policy changes, set
+`control_plane.object_grace_period` to a positive duration such as `60s`
+on each storage node. Omit the setting or set it to `0s` for strict reads.
+Restart the node to change it.
+
+During that window a node can serve objects using a reachable etcd
+member's locally applied state after a transient quorum read failure.
+The catalog identity must match. The member must have applied at least
+the revision already observed by this node. Only a successful quorum read
+refreshes the window. An isolated node cannot extend it by continuing to
+read its local member. An absent container on a follower cannot authorize
+garbage collection. A configured quota still requires live accounting.
+
+**Policy changes can take up to the grace period to reach an isolated
+node.** This includes revocation, container deletion, ownership changes
+and newly imposed quotas. Previously permitted reads, uploads and object
+deletes might still succeed during that time. Keep the default if immediate
+revocation is required. The setting does not help when all etcd endpoints
+are unreachable or when placement cannot be satisfied.
+
 ## Remove a node
 
 Check that the remaining nodes can satisfy the placement policies and that
@@ -92,7 +119,7 @@ When any limit applies, an empty netmap or a missing, expired or corrupt report
 from any current member prevents uploads until accounting recovers. Check
 the active netmap, the node's `publish storage usage` warnings and the lease on
 `usage/<hex>/current`. With both quotas disabled, uploads skip report reads
-but still need access to the catalog.
+but still need a catalog member to confirm the limits.
 
 ## Compatibility and recovery
 
