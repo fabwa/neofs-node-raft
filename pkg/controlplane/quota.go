@@ -59,9 +59,16 @@ func (s *Store) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, e
 }
 
 func (s *Store) availableQuotasLeft(ctx context.Context, id cid.ID, owner user.ID) (uint64, uint64, error) {
-	clock, res, err := s.readNetwork(ctx,
-		etcd.OpGet(s.prefix+"quotas/containers/"+id.String()),
-		etcd.OpGet(s.prefix+"quotas/users/"+owner.String()))
+	return s.Objects(0).availableQuotasLeft(ctx, id, owner)
+}
+
+func (o ObjectSource) availableQuotasLeft(ctx context.Context, id cid.ID, owner user.ID) (uint64, uint64, error) {
+	s := o.store
+	res, local, err := o.read(ctx, s.prefix+clockKey, s.prefix+"quotas/containers/"+id.String(), s.prefix+"quotas/users/"+owner.String())
+	if err != nil {
+		return 0, 0, err
+	}
+	clock, err := decodeClock(res)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -75,6 +82,9 @@ func (s *Store) availableQuotasLeft(ctx context.Context, id cid.ID, owner user.I
 	}
 	if bucket == (quota{}) && account == (quota{}) {
 		return math.MaxUint64, math.MaxUint64, nil
+	}
+	if local {
+		return 0, 0, errors.New("quota accounting requires catalog quorum")
 	}
 	used, total, err := s.quotaTaken(ctx, clock.Epoch, res.Header.Revision, id, owner, account != (quota{}))
 	if err != nil {

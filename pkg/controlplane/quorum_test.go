@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -13,8 +14,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
 	"github.com/nspcc-dev/neofs-sdk-go/container"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
+	"github.com/nspcc-dev/neofs-sdk-go/eacl"
 	usertest "github.com/nspcc-dev/neofs-sdk-go/user/test"
 	"github.com/stretchr/testify/require"
 	etcd "go.etcd.io/etcd/client/v3"
@@ -150,19 +153,53 @@ func TestEtcdQuorum(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, owner.ID, got.Owner())
 	after := commit(second)
-	t.Log("stopping replacement leader", second.name)
-	second.stop()
 
+	// Prime the surviving follower with an ACL update and a quota on a
+	// different container. No further policy changes can commit in isolation.
 	var minority *quorumMember
 	for _, m := range members {
-		if m.cmd != nil {
+		if m.cmd != nil && m != second {
 			minority = m
 		}
 	}
+	s := store(minority)
+	table := eacl.NewTableForContainer(before, []eacl.Record{
+		eacl.ConstructRecord(eacl.ActionDeny, eacl.OperationGet, []eacl.Target{eacl.NewTargetByRole(eacl.RoleOthers)}),
+	})
+	require.NoError(t, s.PutEACL(ctx, table, owner.PublicKeyBytes, catalogSign(t, owner, table.Marshal()), nil, nil))
+	_, err = minority.client.Put(ctx, s.prefix+"quotas/containers/"+after.String(), `{"soft":0,"hard":100}`)
+	require.NoError(t, err)
+	view := s.Objects(time.Minute)
+	_, err = view.Get(before)
+	require.NoError(t, err)
+
+	t.Log("stopping replacement leader", second.name)
+	second.stop()
 	require.Eventually(t, func() bool {
 		st, err := status(minority)
 		return err == nil && st.Leader == 0
 	}, 5*time.Second, 100*time.Millisecond)
+	// A live follower may supply object metadata only within the configured
+	// window. It cannot grant a write subject to quota accounting.
+	got, err = view.Get(before)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, got.Revision())
+	acl, err := view.GetEACL(before)
+	require.NoError(t, err)
+	require.Equal(t, table.Marshal(), acl.Marshal())
+	_, err = view.GetEACL(after)
+	require.ErrorIs(t, err, apistatus.ErrEACLNotFound)
+	_, err = view.Get(cid.ID{})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, apistatus.ErrContainerNotFound)
+	_, hard, err := view.AvailableQuotasLeft(before, owner.ID)
+	require.NoError(t, err)
+	require.Equal(t, uint64(math.MaxUint64), hard)
+	_, _, err = view.AvailableQuotasLeft(after, owner.ID)
+	require.ErrorContains(t, err, "quota accounting requires catalog quorum")
+	_, err = s.Objects(time.Millisecond).Get(before)
+	require.ErrorContains(t, err, "no sufficiently recent catalog revision")
+
 	attempt := catalogContainer(t, owner.ID)
 	call, done := context.WithTimeout(ctx, 1500*time.Millisecond)
 	_, err = write(call, minority, attempt)
@@ -196,7 +233,11 @@ func TestEtcdQuorum(t *testing.T) {
 			c, err := store(m).Get(id)
 			require.NoError(t, err)
 			require.Equal(t, owner.ID, c.Owner())
-			require.EqualValues(t, 1, c.Revision())
+			if id == before {
+				require.EqualValues(t, 2, c.Revision())
+			} else {
+				require.EqualValues(t, 1, c.Revision())
+			}
 		}
 	}
 }

@@ -167,6 +167,7 @@ func (s *Store) Put(ctx context.Context, c container.Container, pub, sig, token 
 	if err != nil {
 		return cid.ID{}, err
 	}
+	s.floor.observe(resp.Header.Revision, time.Time{})
 	if !resp.Succeeded {
 		return cid.ID{}, errors.New("container ID already used or name unavailable")
 	}
@@ -214,6 +215,7 @@ func (s *Store) commitContainer(ctx context.Context, id cid.ID, rev int64, legac
 	if err != nil {
 		return err
 	}
+	s.floor.observe(r.Header.Revision, time.Time{})
 	if !r.Succeeded {
 		return apistatus.NewContainerRevisionMismatch("container changed or request already applied")
 	}

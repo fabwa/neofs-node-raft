@@ -11,6 +11,8 @@ import (
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	etcd "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // With a compaction or outage between the initial scan and the watch, the
@@ -20,9 +22,11 @@ func TestFollowDeletions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	before, after := cidtest.ID(), cidtest.ID()
-	put := func(id cid.ID) {
-		_, err := s.kv.Put(ctx, s.prefix+"deleted/"+id.String(), s.id)
+	put := func(id cid.ID) int64 {
+		t.Helper()
+		r, err := s.kv.Put(ctx, s.prefix+"deleted/"+id.String(), s.id)
 		require.NoError(t, err)
+		return r.Header.Revision
 	}
 	put(before)
 	seen := make(chan cid.ID, 2)
@@ -44,8 +48,9 @@ func TestFollowDeletions(t *testing.T) {
 		}
 	}
 	expect(before)
-	put(after)
+	rev := put(after)
 	expect(after)
+	require.False(t, s.floor.accept(rev-1, time.Minute))
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
 }
@@ -57,6 +62,8 @@ func TestCatalogIdentityChanged(t *testing.T) {
 	_, err := s.kv.Put(ctx, s.prefix+identityKey, "another-network")
 	require.NoError(t, err)
 
+	_, err = s.Objects(time.Minute).Get(id)
+	require.ErrorIs(t, err, errNetworkChanged)
 	_, err = s.Get(id)
 	require.ErrorIs(t, err, errNetworkChanged)
 	_, err = s.GetEACL(id)
@@ -80,6 +87,9 @@ func TestRetryCatalogRead(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}
+		if attempts == 2 {
+			return status.Error(codes.Unavailable, "keepalive ping failed")
+		}
 		r := reply.(*pb.TxnResponse)
 		r.Succeeded = true
 		r.Header = &pb.ResponseHeader{Revision: 7}
@@ -97,9 +107,26 @@ func TestRetryCatalogRead(t *testing.T) {
 	r, err := s.read(ctx, etcd.OpGet("key"))
 	require.NoError(t, err)
 	require.EqualValues(t, 7, r.Header.Revision)
-	require.Equal(t, 2, attempts)
+	require.Equal(t, 3, attempts)
 
 	_, err = s.read(ctx, etcd.OpPut("key", "value"))
 	require.Error(t, err)
-	require.Equal(t, 2, attempts)
+	require.Equal(t, 3, attempts)
+}
+
+func TestRevisionFloor(t *testing.T) {
+	var f revisionFloor
+	require.False(t, f.accept(10, time.Minute))
+	start := time.Now().Add(-time.Second)
+	f.observe(11, start)
+	require.False(t, f.accept(10, time.Minute))
+	require.True(t, f.accept(11, time.Minute))
+	require.True(t, f.accept(12, time.Minute))
+	require.False(t, f.accept(11, time.Minute))
+	require.False(t, f.accept(12, time.Millisecond))
+	f.observe(14, time.Time{})
+	require.False(t, f.accept(13, time.Minute))
+	require.False(t, f.accept(14, time.Millisecond))
+	f.observe(15, time.Now())
+	require.True(t, f.accept(15, time.Minute))
 }

@@ -11,11 +11,14 @@ import (
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Store scopes all network state to one etcd namespace. The caller owns the client.
 type Store struct {
 	quotaUsage        quotaUsageCache
+	floor             revisionFloor
 	ctx               context.Context
 	kv                *clientv3.Client
 	prefix            string
@@ -42,25 +45,43 @@ func (s *Store) matchesNetwork() clientv3.Cmp {
 	return clientv3.Compare(clientv3.Value(s.prefix+identityKey), "=", s.id)
 }
 
+func transientReadError(err error) bool {
+	return status.Code(err) == codes.Unavailable || status.Code(err) == codes.DeadlineExceeded ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, rpctypes.ErrNoLeader) ||
+		errors.Is(err, rpctypes.ErrLeaderChanged) || errors.Is(err, rpctypes.ErrTimeoutDueToConnectionLost)
+}
+
 // read retries only range operations. A stalled endpoint can remain connected
 // throughout a partition. Leave time for the client's round-robin balancer to
 // select another endpoint without extending the caller's deadline.
 func (s *Store) read(ctx context.Context, ops ...clientv3.Op) (*clientv3.TxnResponse, error) {
+	local := false
 	for _, op := range ops {
 		if !op.IsGet() {
 			return nil, errors.New("expected a read-only catalog transaction")
+		}
+		local = local || op.IsSerializable()
+	}
+	started := time.Now()
+	// Give even a half-live cluster several chances to reach a responsive
+	// endpoint. Keep a final full-budget attempt for slow quorum reads.
+	retries := 0
+	if len(s.kv.Endpoints()) > 1 {
+		retries = 3
+		if local {
+			retries = 10
 		}
 	}
 	for i := 0; ; i++ {
 		call := ctx
 		var cancel context.CancelFunc
-		if i < 3 && len(s.kv.Endpoints()) > 1 {
+		if i < retries {
 			call, cancel = context.WithTimeout(ctx, 300*time.Millisecond)
 		}
 		r, err := s.kv.Txn(call).If(s.matchesNetwork()).Then(ops...).Commit()
 		if cancel != nil {
 			cancel()
-			if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, rpctypes.ErrNoLeader)) {
+			if ctx.Err() == nil && transientReadError(err) {
 				continue
 			}
 		}
@@ -69,6 +90,9 @@ func (s *Store) read(ctx context.Context, ops ...clientv3.Op) (*clientv3.TxnResp
 		}
 		if !r.Succeeded {
 			return nil, errNetworkChanged
+		}
+		if !local {
+			s.floor.observe(r.Header.Revision, started)
 		}
 		return r, nil
 	}
@@ -136,6 +160,8 @@ func (s *Store) FollowDeletions(ctx context.Context, remove func(context.Context
 				if string(e.Kv.Value) != s.id {
 					return errNetworkChanged
 				}
+				// Reject older follower reads before starting local removal.
+				s.floor.observe(e.Kv.ModRevision, time.Time{})
 				if err := apply(e.Kv.Key); err != nil {
 					return err
 				}

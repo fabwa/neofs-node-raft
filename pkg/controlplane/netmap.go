@@ -107,19 +107,24 @@ func (s *Store) initNetwork(ctx context.Context, duration time.Duration) error {
 
 // readNetwork reads the clock and any requested candidate records at one revision.
 func (s *Store) readNetwork(ctx context.Context, ops ...clientv3.Op) (epochClock, *clientv3.TxnResponse, error) {
-	var clock epochClock
 	res, err := s.read(ctx, append([]clientv3.Op{clientv3.OpGet(s.prefix + clockKey)}, ops...)...)
 	if err != nil {
-		return clock, nil, err
+		return epochClock{}, nil, err
 	}
+	clock, err := decodeClock(res)
+	return clock, res, err
+}
+
+func decodeClock(res *clientv3.TxnResponse) (epochClock, error) {
+	var clock epochClock
 	kvs := res.Responses[0].GetResponseRange().Kvs
 	if len(kvs) == 0 {
-		return clock, nil, errors.New("network not initialized")
+		return clock, errors.New("network not initialized")
 	}
 	if err := json.Unmarshal(kvs[0].Value, &clock); err != nil {
-		return clock, nil, err
+		return clock, err
 	}
-	return clock, res, nil
+	return clock, nil
 }
 
 // Epoch returns the current committed epoch.
