@@ -14,6 +14,7 @@ import (
 
 // Store scopes all network state to one etcd namespace. The caller owns the client.
 type Store struct {
+	quotaUsage        quotaUsageCache
 	ctx               context.Context
 	kv                *clientv3.Client
 	prefix            string

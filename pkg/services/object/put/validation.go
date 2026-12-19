@@ -162,8 +162,18 @@ func (t *validatingTarget) checkQuotaLimits(obj *object.Object, written uint64) 
 	// header validation ensured values are non-zero before
 	cID := obj.GetContainerID()
 	owner := obj.Owner()
+	// Direct catalogs account for the container's physical storage, including
+	// uploads by third parties. Their quota checks are mandatory.
+	policy, ok := t.quotaLimiter.(interface{ EnforceContainerOwnerQuotas() bool })
+	enforce := ok && policy.EnforceContainerOwnerQuotas()
+	if enforce {
+		owner = t.cachedCnr.Owner()
+	}
 	softLeft, hardLeft, err := t.quotaLimiter.AvailableQuotasLeft(cID, owner)
 	if err != nil {
+		if enforce {
+			return fmt.Errorf("check storage quotas: %w", err)
+		}
 		t.l.Warn("failed to check quotas, accept object anyway",
 			zap.Stringer("cID", cID),
 			zap.Stringer("owner", owner),

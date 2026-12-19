@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"math"
 	"testing"
 
 	icrypto "github.com/nspcc-dev/neofs-node/internal/crypto"
@@ -13,7 +12,6 @@ import (
 	neofscrypto "github.com/nspcc-dev/neofs-sdk-go/crypto"
 	"github.com/nspcc-dev/neofs-sdk-go/netmap"
 	"github.com/nspcc-dev/neofs-sdk-go/object"
-	"github.com/nspcc-dev/neofs-sdk-go/user"
 	usertest "github.com/nspcc-dev/neofs-sdk-go/user/test"
 	"github.com/stretchr/testify/require"
 )
@@ -31,11 +29,6 @@ func TestPrivateObjectSettings(t *testing.T) {
 	epoch, err := c.containerPayments.UnpaidSince(cid.ID{})
 	require.NoError(t, err)
 	require.Equal(t, int64(-1), epoch)
-
-	soft, hard, err := (unlimitedQuotas{}).AvailableQuotasLeft(cid.ID{}, user.ID{})
-	require.NoError(t, err)
-	require.Equal(t, uint64(math.MaxUint64), soft)
-	require.Equal(t, soft, hard)
 
 	keys, err := (&innerRingFetcherWithNotary{cfg: &c}).InnerRingKeys()
 	require.NoError(t, err)

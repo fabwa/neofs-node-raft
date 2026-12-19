@@ -190,6 +190,7 @@ func (s *Store) Delete(ctx context.Context, id cid.ID, pub, sig, token, original
 		etcd.OpDelete(s.containerKey(id)),
 		etcd.OpDelete(s.ownerKey(c.Owner(), id)),
 		etcd.OpDelete(s.tableKey(id)),
+		etcd.OpDelete(s.prefix + "quotas/containers/" + id.String()),
 		etcd.OpPut(s.prefix+"deleted/"+id.String(), s.id),
 		etcd.OpDelete(s.prefix+"used/"+id.String()+"/", etcd.WithPrefix()),
 	}

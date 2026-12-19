@@ -10,10 +10,11 @@ remain on ordinary storage shards. Clients use the existing NeoFS gRPC API.
 Use this mode only for a new network where **all storage node operators are
 trusted to administer the network**. Every storage node can write the entire
 catalog. Direct writes with an etcd client certificate bypass the NeoFS API,
-including its ownership checks. Restrict etcd connectivity to storage nodes,
-enable client certificate verification on the servers and give each node a
-separate certificate with read and write access only to the network prefix
-`/neofs/v1/<magic>/`. Keep these credentials off clients and gateways.
+including its ownership checks. Enable client certificate verification on the
+servers and give each node a separate certificate with read and write access
+only to the network prefix `/neofs/v1/<magic>/`. Keep these credentials off
+clients and S3 gateways. If using the private Console, provision a separate
+identity for its catalog and network administration operations.
 
 Use an odd number of etcd members on separate hosts. Three members tolerate
 one outage. Keep clocks synchronized. Loss of quorum prevents new catalog
@@ -55,6 +56,44 @@ transaction publishes one immutable netmap per epoch with version equal to
 the epoch. Candidates expire after three epochs without a heartbeat.
 NetworkInfo reports a one-second unit for SDK epoch calculations.
 
+## Remove a node
+
+Check that the remaining nodes can satisfy the placement policies and that
+objects have sufficient copies before retiring a node. Use the private
+Console to decommission its public key. The Console removes the candidate
+and writes `network/blocked/<hex>` under the network prefix in the same
+transaction. The suffix is the lowercase hex of the compressed public key.
+The marker prevents registration and heartbeat updates even after restart.
+The published map changes at the next epoch.
+
+Stop the retired node and revoke its etcd access. The marker alone cannot
+prevent a process with catalog write permission from changing the catalog.
+Decommissioning does not erase the node's local data.
+
+## Storage quotas
+
+The private Console can set user and container limits in bytes. Storage nodes
+charge all uploads to the container owner, including uploads by another user.
+They count physical storage across the current netmap, including replicas and
+erasure-coded fragments. The smaller remaining allowance applies independently
+to each limit. Crossing a soft limit logs a warning. Exceeding a hard limit
+rejects the upload with `QuotaExceeded`. The per-object size limit still applies.
+
+The catalog stores both limits in a JSON object such as
+`{"soft":8000000,"hard":10000000}` under `quotas/users/<ownerID>` or
+`quotas/containers/<cid>` relative to the network prefix. IDs use their standard
+NeoFS text encoding. A missing record means unlimited storage. A zero value
+disables that particular limit. Deleting a container removes its quota.
+
+Each participating storage node publishes a usage report every five seconds
+with a 20-second etcd lease. An empty report explicitly records zero usage.
+Reports lag writes, so concurrent uploads can temporarily exceed a hard limit.
+When any limit applies, an empty netmap or a missing, expired or corrupt report
+from any current member prevents uploads until accounting recovers. Check
+the active netmap, the node's `publish storage usage` warnings and the lease on
+`usage/<hex>/current`. With both quotas disabled, uploads skip report reads
+but still need access to the catalog.
+
 ## Compatibility and recovery
 
 * Direct ECDSA owners, supported session tokens, container domains, eACLs,
@@ -63,9 +102,10 @@ NetworkInfo reports a one-second unit for SDK epoch calculations.
   list with the gRPC metadata key `neofs-container-domain`. Always check the
   returned descriptor because older servers ignore the filter.
 * Contract witnesses, NNS identities, payment and balance services, reputation,
-  aggregate quotas, chain metadata and Inner Ring administration are unavailable.
-  **User and container quotas are unlimited.** Enforce capacity limits outside
-  this mode. The single-object limit still applies.
+  chain metadata and Inner Ring administration are unavailable.
+* Use a fresh signed container revision to restore an earlier eACL. A legacy
+  payload-only signature can retry the current table but cannot restore a
+  superseded table. Deleting a container permanently retires its ID.
 * Back up etcd together with node state and shards. Test restores offline.
   Monitor backend size and request limits. The full netmap must fit in one
   etcd transaction. Map history and deletion markers are retained indefinitely.
@@ -87,6 +127,7 @@ shards. Without the environment variables the integration cases skip.
 
 ```sh
 export NEOFS_TEST_ETCD=http://127.0.0.1:2379
+go test -count=1 -run 'TestDecommissionedPeer|Quota' ./pkg/controlplane ./pkg/services/object/put
 export NEOFS_TEST_ETCD_BIN="$(command -v etcd)"
 go build -race -o "$PWD/bin/neofs-node-race" ./cmd/neofs-node
 NEOFS_TEST_NODE="$PWD/bin/neofs-node-race" go test -race -count=1 ./pkg/controlplane ./internal/chainlesstest
