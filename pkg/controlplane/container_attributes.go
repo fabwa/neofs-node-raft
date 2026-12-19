@@ -133,7 +133,7 @@ func validateAttribute(c container.Container, attr, val string) error {
 				return errors.New("invalid CORS policy")
 			}
 			for _, r := range rules {
-				if len(r.AllowedMethods) == 0 || len(r.AllowedOrigins) == 0 || r.AllowedHeaders == nil || r.ExposeHeaders == nil {
+				if len(r.AllowedMethods) == 0 || len(r.AllowedOrigins) == 0 {
 					return errors.New("invalid CORS rule")
 				}
 				for _, method := range r.AllowedMethods {
@@ -150,8 +150,8 @@ func validateAttribute(c container.Container, attr, val string) error {
 						}
 					}
 				}
-				if slices.Contains(r.ExposeHeaders, "") {
-					return errors.New("empty CORS exposed header")
+				if slices.Contains(r.ExposeHeaders, "") || slices.Contains(r.ExposeHeaders, "*") {
+					return errors.New("invalid CORS exposed header")
 				}
 			}
 		}
