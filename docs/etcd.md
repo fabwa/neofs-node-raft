@@ -40,6 +40,8 @@ control_plane:
   key: /etc/neofs/etcd/node.key
   magic: 42
   epoch_duration: 1h
+  cleanup_threshold: 3
+  object_grace_period: 60s
   max_object_size: 8388608
   tombstone_lifetime: 604800
 ```
@@ -47,26 +49,30 @@ control_plane:
 For a disposable local test, omit all three TLS paths and use
 `endpoints: ["http://127.0.0.1:2379"]`. Plain HTTP requires a loopback IP.
 Use a unique, nonzero network magic. The first node establishes the parameters.
-All nodes must agree on magic, whole-second epoch duration, maximum object
-size in bytes and tombstone lifetime in seconds. Restart to change endpoints.
+All nodes must agree on magic, whole-second epoch duration, cleanup
+threshold, maximum object size in bytes and tombstone lifetime in seconds.
+Restart to change endpoints.
 
-A joining node becomes selectable at the next epoch. Use a shorter interval
-such as `10s` for local tests. Each node can advance the shared clock. An etcd
-transaction publishes one immutable netmap per epoch with version equal to
-the epoch. Candidates expire after three epochs without a heartbeat.
+A joining node becomes selectable at the next epoch. On a network with no
+containers, registration makes the next tick due immediately. Concurrent
+joins can share a tick. Once a container exists, new candidates wait for
+the scheduled boundary. Any storage node may advance the shared clock.
+One etcd transaction wins. After extended downtime the clock advances one
+epoch to give survivors a chance to heartbeat.
+
+Registrations, removals and state changes publish a new netmap version.
+An ordinary heartbeat reuses the current version. The catalog retains the
+current map and ten preceding versions. The default `cleanup_threshold`
+is three. A candidate last seen at epoch 8 survives epoch 11 and expires
+at epoch 12. Set the threshold to zero to disable stale-candidate cleanup.
 NetworkInfo reports a one-second unit for SDK epoch calculations.
 
 ## Object access during a catalog outage
 
-By default, the node requires a quorum for current container and eACL
-lookups. It retries stalled read-only transactions within their original
-deadline. The network information RPC reports the epoch applied locally
-by the storage node. Catalog mutations still require quorum.
-
-On a trusted network that can tolerate delayed policy changes, set
-`control_plane.object_grace_period` to a positive duration such as `60s`
-on each storage node. Omit the setting or set it to `0s` for strict reads.
-Restart the node to change it.
+The default `control_plane.object_grace_period` is 60 seconds. Set it to
+`0s` to require a quorum for current container and eACL lookups. Restart
+the node to change this setting. NetworkInfo reports the epoch and map
+version applied locally. Catalog mutations always require quorum.
 
 During that window a node can serve objects using a reachable etcd
 member's locally applied state after a transient quorum read failure.
@@ -74,12 +80,12 @@ The catalog identity must match. The member must have applied at least
 the revision already observed by this node. Only a successful quorum read
 refreshes the window. An isolated node cannot extend it by continuing to
 read its local member. An absent container on a follower cannot authorize
-garbage collection. A configured quota still requires live accounting.
+garbage collection. If accounting is unavailable, uploads can continue subject to the usual access checks.
 
 **Policy changes can take up to the grace period to reach an isolated
 node.** This includes revocation, container deletion, ownership changes
 and newly imposed quotas. Previously permitted reads, uploads and object
-deletes might still succeed during that time. Keep the default if immediate
+deletes might still succeed during that time. Set the grace period to `0s` if immediate
 revocation is required. The setting does not help when all etcd endpoints
 are unreachable or when placement cannot be satisfied.
 
@@ -115,11 +121,12 @@ disables that particular limit. Deleting a container removes its quota.
 Each participating storage node publishes a usage report every five seconds
 with a 20-second etcd lease. An empty report explicitly records zero usage.
 Reports lag writes, so concurrent uploads can temporarily exceed a hard limit.
-When any limit applies, an empty netmap or a missing, expired or corrupt report
-from any current member prevents uploads until accounting recovers. Check
-the active netmap, the node's `publish storage usage` warnings and the lease on
-`usage/<hex>/current`. With both quotas disabled, uploads skip report reads
-but still need a catalog member to confirm the limits.
+If accounting is unavailable, the node logs a warning and continues the
+upload, as on the original backend. Missing, expired or unreadable reports
+can therefore allow overages. Enforcement resumes when complete reports
+are available. The node still checks ownership, eACLs and placement. A
+known hard-limit violation is rejected before the chunk goes to storage.
+Monitor quota warnings and the leases on `usage/<hex>/current`.
 
 ## Compatibility and recovery
 
@@ -135,7 +142,7 @@ but still need a catalog member to confirm the limits.
   superseded table. Deleting a container permanently retires its ID.
 * Back up etcd together with node state and shards. Test restores offline.
   Monitor backend size and request limits. The full netmap must fit in one
-  etcd transaction. Map history and deletion markers are retained indefinitely.
+  etcd transaction. Deletion markers are retained indefinitely.
   Compaction of etcd history alone cannot reclaim these keys.
 * The node records the catalog identity on first startup. Do not reset it,
   attach existing shards to a new network, or point running nodes at restored
