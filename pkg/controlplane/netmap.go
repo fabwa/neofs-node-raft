@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"time"
 
@@ -163,8 +164,8 @@ func (s *Store) GetNetMapByEpoch(epoch uint64) (*netmap.NetMap, error) {
 	}
 	if epoch <= clock.Epoch {
 		version := clock.Version
-		for i := len(clock.MapEpochs) - 1; i >= 0; i-- {
-			if clock.MapEpochs[i] <= epoch {
+		for _, start := range slices.Backward(clock.MapEpochs) {
+			if start <= epoch {
 				return s.readMap(ctx, version, epoch)
 			}
 			version--
