@@ -19,6 +19,9 @@ type NewEpoch struct {
 	txHash util.Uint256
 }
 
+// EpochChanged creates a local epoch event without a transaction reference.
+func EpochChanged(epoch uint64) NewEpoch { return NewEpoch{num: epoch} }
+
 // MorphEvent implements Neo:Morph Event interface.
 func (NewEpoch) MorphEvent() {}
 

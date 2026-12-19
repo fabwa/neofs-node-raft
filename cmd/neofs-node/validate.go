@@ -30,7 +30,14 @@ func validateConfig(c *config.Config) error {
 
 	// chain configuration validation
 
-	if len(c.FSChain.Endpoints) == 0 {
+	if c.IsSet("control_plane") || len(c.ControlPlane.Endpoints) > 0 {
+		if len(c.FSChain.Endpoints) > 0 || c.IsSet("metadata") {
+			return errors.New("control_plane cannot be combined with fschain.endpoints or metadata")
+		}
+		if err := c.ControlPlane.Validate(); err != nil {
+			return err
+		}
+	} else if len(c.FSChain.Endpoints) == 0 {
 		return errors.New("no FS chain RPC endpoints, see `fschain.endpoints` section")
 	}
 

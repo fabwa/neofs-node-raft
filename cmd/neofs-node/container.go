@@ -35,6 +35,10 @@ import (
 )
 
 func initContainerService(c *cfg) {
+	if c.plane != nil {
+		registerContainerService(c, containerService.New(&c.key.PrivateKey, c.networkState, c.plane, c.plane, c.plane, &c.chainTime))
+		return
+	}
 	if c.cfgMorph.client == nil {
 		initMorphComponents(c)
 	}
@@ -109,6 +113,10 @@ func initContainerService(c *cfg) {
 	initSizeLoadReports(c)
 
 	cnrSrv := containerService.New(&c.key.PrivateKey, c.networkState, c.cli, (*containersInChain)(&c.basics), c.nCli, &c.chainTime)
+	registerContainerService(c, cnrSrv)
+}
+
+func registerContainerService(c *cfg, cnrSrv *containerService.Server) {
 	addNewEpochAsyncNotificationHandler(c, func(event.Event) {
 		cnrSrv.ResetSessionTokenCheckCache()
 	})
@@ -416,6 +424,10 @@ func setContainerNotificationParser(c *cfg, sTyp string, p event.NotificationPar
 }
 
 func initPaymentChecker(c *cfg) {
+	if c.plane != nil {
+		c.containerPayments = &paymentChecker{disabled: true}
+		return
+	}
 	var (
 		l = c.log.With(zap.String("component", "paymentChecker"))
 		p = &paymentChecker{
@@ -454,6 +466,7 @@ func initPaymentChecker(c *cfg) {
 }
 
 type paymentChecker struct {
+	disabled bool
 	m        sync.RWMutex
 	statuses map[cid.ID]int64
 
@@ -462,6 +475,9 @@ type paymentChecker struct {
 }
 
 func (p *paymentChecker) PaymentsDisabled() bool {
+	if p.disabled {
+		return true
+	}
 	rate, err := p.netmapCli.BasicIncomeRate()
 	if err != nil {
 		return false
@@ -478,6 +494,9 @@ func (p *paymentChecker) resetCache() {
 }
 
 func (p *paymentChecker) UnpaidSince(cID cid.ID) (int64, error) {
+	if p.disabled {
+		return -1, nil
+	}
 	p.m.RLock()
 	epoch, ok := p.statuses[cID]
 	p.m.RUnlock()

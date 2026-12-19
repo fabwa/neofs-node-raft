@@ -133,7 +133,9 @@ func initAndLog(c *cfg, name string, initializer func(*cfg)) {
 func initApp(c *cfg) {
 	initAndLog(c, "control", initControlService)
 	initLocalStorage(c)
-	initMorphComponents(c)
+	if c.plane == nil {
+		initMorphComponents(c)
+	}
 	initAndLog(c, "gRPC", initGRPC)
 
 	initAndLog(c, "container", initContainerService)
@@ -142,13 +144,21 @@ func initApp(c *cfg) {
 	})
 
 	initAndLog(c, "netmap", initNetmapService)
-	initAndLog(c, "accounting", initAccountingService)
+	if c.plane == nil {
+		initAndLog(c, "accounting", initAccountingService)
+	}
 	initAndLog(c, "session", initSessionService)
-	initAndLog(c, "reputation", initReputationService)
-	initAndLog(c, "meta sidechain", initMeta)
+	if c.plane == nil {
+		initAndLog(c, "reputation", initReputationService)
+		initAndLog(c, "meta sidechain", initMeta)
+	}
 	initAndLog(c, "object", initObjectService)
 
-	initAndLog(c, "morph notifications", listenMorphNotifications)
+	if c.plane == nil {
+		initAndLog(c, "morph notifications", listenMorphNotifications)
+	} else {
+		c.workers = append(c.workers, newWorkerFromFunc(c.runEpochs), newWorkerFromFunc(c.runDeletions))
+	}
 
 	c.workers = append(c.workers, newWorkerFromFunc(c.configWatcher))
 
@@ -177,7 +187,9 @@ func runAndLog(c *cfg, name string, logSuccess bool, starter func(*cfg)) {
 
 func bootUp(c *cfg) {
 	runAndLog(c, "gRPC", false, serveGRPC)
-	runAndLog(c, "notary", true, initNotary)
+	if c.plane == nil {
+		runAndLog(c, "notary", true, initNotary)
+	}
 
 	bootstrapNode(c)
 	startWorkers(c)

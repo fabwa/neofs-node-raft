@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -23,6 +24,7 @@ import (
 	"github.com/nspcc-dev/neofs-node/internal/chaintime"
 	"github.com/nspcc-dev/neofs-node/internal/sdnotify"
 	"github.com/nspcc-dev/neofs-node/misc"
+	"github.com/nspcc-dev/neofs-node/pkg/controlplane"
 	containercore "github.com/nspcc-dev/neofs-node/pkg/core/container"
 	netmapcore "github.com/nspcc-dev/neofs-node/pkg/core/netmap"
 	"github.com/nspcc-dev/neofs-node/pkg/local_object_storage/engine"
@@ -116,6 +118,7 @@ func (c *internals) stopMaintenance() {
 }
 
 type basics struct {
+	plane        *controlplane.Store
 	networkState *networkState
 
 	key          *keys.PrivateKey
@@ -486,6 +489,23 @@ func initCfg(appCfg *config.Config) *cfg {
 }
 
 func initBasics(c *cfg, key *keys.PrivateKey, stateStorage *state.PersistentStorage) basics {
+	binding, err := stateStorage.Bytes(controlPlaneIDKey)
+	fatalOnErrDetails("read control plane identity", err)
+	if len(c.appCfg.ControlPlane.Endpoints) > 0 {
+		for _, k := range [][]byte{persistateFSChainLastBlockKey, persistateDeprecatedSidechainLastBlockKey} {
+			v, err := stateStorage.Bytes(k)
+			fatalOnErr(err)
+			if v != nil {
+				fatalOnErr(errors.New("cannot reuse FS chain node state with an etcd catalog"))
+			}
+		}
+		b := initControlPlane(c, key)
+		fatalOnErr(bindControlPlane(stateStorage, binding, b.plane.NetworkID()))
+		return b
+	}
+	if binding != nil {
+		fatalOnErr(errors.New("cannot reuse etcd node state with an FS chain"))
+	}
 	b := basics{}
 
 	addresses := c.appCfg.FSChain.Endpoints
@@ -650,6 +670,9 @@ func (c *cfg) registerOnline() error {
 	c.cfgNodeInfo.localInfoLock.RUnlock()
 	ni.SetOnline()
 
+	if c.plane != nil {
+		return c.plane.AddPeer(ni)
+	}
 	return c.nCli.AddPeer(ni, c.key.PublicKey())
 }
 
@@ -733,6 +756,9 @@ func (c *cfg) reloadConfig() error {
 	if err := validateConfig(newCfg); err != nil {
 		return fmt.Errorf("validate configuration: %w", err)
 	}
+	if !reflect.DeepEqual(oldCfg.ControlPlane, newCfg.ControlPlane) {
+		return errors.New("changing control_plane requires node restart")
+	}
 	if blobstorLayoutChanged(oldCfg, newCfg) {
 		return errors.New("changing blobstor depth requires node restart")
 	}
@@ -765,7 +791,9 @@ func (c *cfg) reloadConfig() error {
 
 	// Morph
 
-	c.cli.Reload(client.WithEndpoints(c.appCfg.FSChain.Endpoints))
+	if c.plane == nil {
+		c.cli.Reload(client.WithEndpoints(c.appCfg.FSChain.Endpoints))
+	}
 
 	// Node
 

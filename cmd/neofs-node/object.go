@@ -101,6 +101,9 @@ func (r putPostInitialPlacementReplicator) HandlePostPlacement(obj *object.Objec
 }
 
 func (c *cfg) MaxObjectSize() (uint64, error) {
+	if c.plane != nil {
+		return c.plane.MaxObjectSize(), nil
+	}
 	sz, err := c.nCli.MaxObjectSize()
 	if err != nil {
 		c.log.Error("could not get max object size value",
@@ -156,6 +159,9 @@ type innerRingFetcherWithNotary struct {
 }
 
 func (fn *innerRingFetcherWithNotary) InnerRingKeys() ([][]byte, error) {
+	if fn.cfg.plane != nil {
+		return nil, nil // No Inner Ring principals in this network.
+	}
 	keys, err := fn.fschain.NeoFSAlphabetList()
 	if err != nil {
 		fn.cfg.log.Error("can't get inner ring key list", zap.Error(err))
@@ -250,7 +256,17 @@ func initObjectService(c *cfg) {
 
 	c.workers = append(c.workers, c.policer, c.replicator)
 
-	nnsResolver := nnscore.NewResolver(c.cli)
+	var auth objectcore.FSChain = c.cli
+	var quotaLimiter putsvc.QuotaLimiter
+	validator := putsvc.WithContainerClient(c.cCli)
+	if c.plane != nil {
+		auth = c.plane
+		quotaLimiter = unlimitedQuotas{}
+		validator = putsvc.WithFormatValidatorChain(auth)
+	} else {
+		quotaLimiter = initQuotas(c.cCli, c.cfgObject.quotasTTL)
+	}
+	nnsResolver := nnscore.NewResolver(auth)
 	maxObjectSizeSrc := newCachedMaxObjectSizeSource(c.MaxObjectSize)
 
 	sGet := getsvc.New(c,
@@ -275,11 +291,11 @@ func initObjectService(c *cfg) {
 
 	os := &objectSource{signer: neofsecdsa.SignerRFC6979(c.key.PrivateKey), get: sGet}
 	sPut := putsvc.NewService(c, c.metaService,
-		initQuotas(c.cCli, c.cfgObject.quotasTTL),
+		quotaLimiter,
 		c.containerPayments,
 		putsvc.WithKeyStorage(keyStorage),
 		putsvc.WithClientConstructor(putConstructor),
-		putsvc.WithContainerClient(c.cCli),
+		validator,
 		putsvc.WithMaxSizeSource(maxObjectSizeSrc),
 		putsvc.WithObjectStorage(ls),
 		putsvc.WithContainerSource(c.cnrSrc),
@@ -303,6 +319,9 @@ func initObjectService(c *cfg) {
 		deletesvc.WithNetworkInfo(&delNetInfo{
 			State: c.cfgNetmap.state,
 			tsLifetimeGlobal: newCachedTombstoneLifetimeSource(func() (uint64, error) {
+				if c.plane != nil {
+					return c.plane.TombstoneLifetime(), nil
+				}
 				tsLifetime, err := c.nCli.TombstoneLifetime()
 				if err != nil {
 					if errors.Is(err, netmapClient.ErrConfigNotFound) {
@@ -332,7 +351,7 @@ func initObjectService(c *cfg) {
 	// every object part in every chain will try to refer to the first part, so caching
 	// should help a lot here
 	const cachedFirstObjectsNumber = 1000
-	fsChain := newFSChainForObjects(placementSvc, c.IsLocalKey, c.networkState, c.cnrSrc, &c.isMaintenance, c.cli)
+	fsChain := newFSChainForObjects(placementSvc, c.IsLocalKey, c.networkState, c.cnrSrc, &c.isMaintenance, auth)
 
 	aclSvc := v2.New(fsChain,
 		sessionsCache,
@@ -341,7 +360,7 @@ func initObjectService(c *cfg) {
 		v2.WithNetmapper(netmapSourceWithNodes{
 			Source:         c.netMapSource,
 			fsChain:        fsChain,
-			netmapContract: c.nCli,
+			NetmapContract: c,
 		}),
 		v2.WithContainerSource(c.cnrSrc),
 		v2.WithTimeProvider(&c.chainTime),
@@ -475,6 +494,9 @@ func (c *reputationClientConstructor) Get(ctx context.Context, info netmap.NodeI
 		return nil, err
 	}
 
+	if c.trustStorage == nil {
+		return cl, nil
+	}
 	nm, err := c.nmSrc.NetMap()
 	if err == nil {
 		key := info.PublicKey()
@@ -573,17 +595,17 @@ type fsChainForObjects struct {
 	placement     *placement.Service
 	isLocalPubKey func([]byte) bool
 	isMaintenance *atomic.Bool
-	*morphClient.Client
+	objectcore.FSChain
 }
 
-func newFSChainForObjects(placementSvc *placement.Service, isLocalPubKey func([]byte) bool, ns netmapcore.StateDetailed, cnrSource containercore.Source, isMaintenance *atomic.Bool, fsChainCli *morphClient.Client) *fsChainForObjects {
+func newFSChainForObjects(placementSvc *placement.Service, isLocalPubKey func([]byte) bool, ns netmapcore.StateDetailed, cnrSource containercore.Source, isMaintenance *atomic.Bool, fsChainCli objectcore.FSChain) *fsChainForObjects {
 	return &fsChainForObjects{
 		Source:        cnrSource,
 		StateDetailed: ns,
 		placement:     placementSvc,
 		isLocalPubKey: isLocalPubKey,
 		isMaintenance: isMaintenance,
-		Client:        fsChainCli,
+		FSChain:       fsChainCli,
 	}
 }
 
@@ -749,8 +771,8 @@ func (c *cfg) GetNodesForObject(addr oid.Address) ([][]netmap.NodeInfo, []uint, 
 
 type netmapSourceWithNodes struct {
 	netmapcore.Source
-	fsChain        *fsChainForObjects
-	netmapContract *netmapClient.Client
+	fsChain *fsChainForObjects
+	objectcore.NetmapContract
 }
 
 func (n netmapSourceWithNodes) ServerInContainer(cID cid.ID) (bool, error) {
@@ -773,19 +795,17 @@ func (n netmapSourceWithNodes) ServerInContainer(cID cid.ID) (bool, error) {
 	return serverInContainer, nil
 }
 
-func (n netmapSourceWithNodes) GetEpochBlock(epoch uint64) (uint32, error) {
-	return n.netmapContract.GetEpochBlock(epoch)
-}
-
-func (n netmapSourceWithNodes) GetEpochBlockByTime(t uint32) (uint32, error) {
-	return n.netmapContract.GetEpochBlockByTime(t)
-}
-
 func (c *cfg) GetEpochBlock(epoch uint64) (uint32, error) {
+	if c.plane != nil {
+		return c.plane.GetEpochBlock(epoch)
+	}
 	return c.nCli.GetEpochBlock(epoch)
 }
 
 func (c *cfg) GetEpochBlockByTime(t uint32) (uint32, error) {
+	if c.plane != nil {
+		return c.plane.GetEpochBlockByTime(t)
+	}
 	return c.nCli.GetEpochBlockByTime(t)
 }
 

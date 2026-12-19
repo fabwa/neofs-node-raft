@@ -136,7 +136,7 @@ func (c *cfg) stopPublicGRPC() {
 // network's max object size setting. Returns nil when the default gRPC limit is
 // sufficient.
 func getMaxRecvMsgSizeOpt(c *cfg) (grpc.ServerOption, error) {
-	maxObjSize, err := c.nCli.MaxObjectSize()
+	maxObjSize, err := c.MaxObjectSize()
 	if err != nil {
 		return nil, err
 	}

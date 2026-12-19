@@ -20,6 +20,8 @@ import (
 
 // Config contains all configuration parameters of the node.
 type Config struct {
+	ControlPlane ControlPlane `mapstructure:"control_plane"`
+
 	Logger     loggerconfig.Logger         `mapstructure:"logger"`
 	Pprof      pprofconfig.Pprof           `mapstructure:"pprof"`
 	Prometheus serviceconfig.Service       `mapstructure:"prometheus"`

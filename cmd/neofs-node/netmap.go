@@ -155,7 +155,7 @@ func initNetmapService(c *cfg) {
 
 	c.cfgNodeInfo.localInfoLock.Unlock()
 
-	if c.cfgMorph.client == nil {
+	if c.plane == nil && c.cfgMorph.client == nil {
 		initMorphComponents(c)
 	}
 
@@ -171,6 +171,53 @@ func initNetmapService(c *cfg) {
 		c.cfgNetmap.state.setCurrentEpoch(ev.(netmapEvent.NewEpoch).EpochNumber())
 	})
 
+	if c.plane == nil {
+		subscribeToChainNetmap(c)
+	}
+
+	addNewEpochAsyncNotificationHandler(c, func(ev event.Event) {
+		if !c.needBootstrap() || c.cfgNetmap.reBoostrapTurnedOff.Load() { // fixes #470
+			return
+		}
+
+		err := c.heartbeat()
+		if err != nil {
+			c.log.Warn("can't send heartbeat tx", zap.Error(err))
+			if errors.Is(err, errIncorrectStatus) {
+				err = c.bootstrapOnline()
+				if err != nil {
+					c.log.Warn("can't send bootstrap tx", zap.Error(err))
+				}
+			}
+		}
+	})
+
+	addNetmapChangedNotificationHandler(c, func(ev event.Event) {
+		version := ev.(netmapEvent.NetmapChanged).NetmapVersion()
+		l := c.log.With(zap.Int("netmapVersion", version))
+		l.Info("new network map event, requesting it to sync SN connection caches...")
+
+		nm, err := c.netMapSource.NetMap()
+		if err != nil {
+			l.Info("failed to get network map to sync SN connection cache", zap.Error(err))
+			return
+		}
+
+		nodes := nm.Nodes()
+		local := slices.IndexFunc(nodes, func(node netmap.NodeInfo) bool { return c.IsLocalKey(node.PublicKey()) })
+		var wg sync.WaitGroup
+		l.Info("syncing SN connection caches with the new network map...")
+		for _, cl := range []*cache.Clients{c.clientCache, c.putClientCache, c.bgClientCache} {
+			wg.Go(func() {
+				cl.SyncWithNewNetmap(c.ctx, nodes, local)
+			})
+		}
+		wg.Wait()
+		l.Info("finished syncing SN connection caches with the new network map")
+	})
+}
+
+func subscribeToChainNetmap(c *cfg) {
 	addNetmapChangedNotificationHandler(c, func(ev event.Event) {
 		v := ev.(netmapEvent.NetmapChanged).NetmapVersion()
 		if v <= 0 {
@@ -225,53 +272,12 @@ func initNetmapService(c *cfg) {
 	})
 
 	addNewEpochAsyncNotificationHandler(c, func(ev event.Event) {
-		if !c.needBootstrap() || c.cfgNetmap.reBoostrapTurnedOff.Load() { // fixes #470
-			return
-		}
-
-		err := c.heartbeat()
-		if err != nil {
-			c.log.Warn("can't send heartbeat tx", zap.Error(err))
-			if errors.Is(err, errIncorrectStatus) {
-				err = c.bootstrapOnline()
-				if err != nil {
-					c.log.Warn("can't send bootstrap tx", zap.Error(err))
-				}
-			}
-		}
-	})
-
-	addNewEpochAsyncNotificationHandler(c, func(ev event.Event) {
 		err := makeNotaryDeposit(c)
 		if err != nil {
 			c.log.Error("could not make notary deposit",
 				zap.Error(err),
 			)
 		}
-	})
-
-	addNetmapChangedNotificationHandler(c, func(ev event.Event) {
-		version := ev.(netmapEvent.NetmapChanged).NetmapVersion()
-		l := c.log.With(zap.Int("netmapVersion", version))
-		l.Info("new network map event, requesting it to sync SN connection caches...")
-
-		nm, err := c.netMapSource.NetMap()
-		if err != nil {
-			l.Info("failed to get network map to sync SN connection cache", zap.Error(err))
-			return
-		}
-
-		nodes := nm.Nodes()
-		local := slices.IndexFunc(nodes, func(node netmap.NodeInfo) bool { return c.IsLocalKey(node.PublicKey()) })
-		var wg sync.WaitGroup
-		l.Info("syncing SN connection caches with the new network map...")
-		for _, cl := range []*cache.Clients{c.clientCache, c.putClientCache, c.bgClientCache} {
-			wg.Go(func() {
-				cl.SyncWithNewNetmap(c.ctx, nodes, local)
-			})
-		}
-		wg.Wait()
-		l.Info("finished syncing SN connection caches with the new network map")
 	})
 }
 
@@ -360,7 +366,7 @@ func initNetmapState(c *cfg) {
 // localCandidate returns the candidate record of the node if any. Its state
 // can be ahead of the network map.
 func (c *cfg) localCandidate() (*netmap.NodeInfo, error) {
-	candidates, err := c.nCli.GetCandidates()
+	candidates, err := c.membership().GetCandidates()
 	if err != nil {
 		return nil, err
 	}
@@ -396,12 +402,15 @@ func (c *cfg) restoreMaintenance(ni *netmap.NodeInfo, candidate func() (*netmap.
 }
 
 func getNetworkState(c *cfg) (uint64, *netmap.NodeInfo, error) {
-	epoch, err := c.nCli.Epoch()
+	epoch, err := c.membership().Epoch()
 	if err != nil {
 		return 0, nil, fmt.Errorf("could not get current epoch number: %w", err)
 	}
 
-	v, err := c.nCli.NetmapVersion()
+	v := epoch
+	if c.plane == nil {
+		v, err = c.nCli.NetmapVersion()
+	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("could not get current netmap version: %w", err)
 	}
@@ -422,7 +431,7 @@ func updateLocalState(c *cfg, epoch uint64, ni *netmap.NodeInfo) {
 
 func (c *cfg) netmapLocalNodeState(version, epoch uint64) (*netmap.NodeInfo, error) {
 	// calculate current network state
-	nm, err := c.nCli.NetmapByVersion(version)
+	nm, err := c.membership().NetmapByVersion(version)
 	if err != nil {
 		return nil, err
 	}
@@ -526,10 +535,21 @@ func (c *cfg) setMaintenanceStatus() error {
 // calls UpdatePeerState operation of Netmap contract's client for the local node.
 // State setter is used to specify node state to switch to.
 func (c *cfg) updateNetMapState(state *big.Int) error {
-	return c.nCli.UpdatePeerState(c.key.PublicKey().Bytes(), state)
+	return c.membership().UpdatePeerState(c.key.PublicKey().Bytes(), state)
 }
 
 func (c *cfg) GetNetworkInfo() (netmap.NetworkInfo, error) {
+	if c.plane != nil {
+		epoch, err := c.plane.Epoch()
+		if err != nil {
+			return netmap.NetworkInfo{}, err
+		}
+		return buildNetworkInfo(epoch, epoch, c.networkState.magicNumber, 1000, netmapClient.NetworkConfiguration{
+			MaxObjectSize:     c.plane.MaxObjectSize(),
+			EpochDuration:     c.networkState.CurrentEpochDuration(),
+			TombstoneLifetime: c.plane.TombstoneLifetime(),
+		}), nil
+	}
 	magic, err := c.cfgMorph.client.MagicNumber()
 	if err != nil {
 		return netmap.NetworkInfo{}, err
