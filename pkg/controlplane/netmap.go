@@ -186,13 +186,6 @@ func (s *Store) readMap(ctx context.Context, version, epoch uint64) (*netmap.Net
 	return m, nil
 }
 
-// NetmapByVersion returns an immutable snapshot at its first epoch.
-func (s *Store) NetmapByVersion(version uint64) (*netmap.NetMap, error) {
-	ctx, cancel := s.request()
-	defer cancel()
-	return s.readVersion(ctx, version)
-}
-
 func (s *Store) readVersion(ctx context.Context, version uint64, opts ...clientv3.OpOption) (*netmap.NetMap, error) {
 	res, err := s.get(ctx, s.snapshotKey(version), opts...)
 	if err != nil {
@@ -343,18 +336,6 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 			return err
 		}
 	}
-}
-
-// GetCandidates lists live registrations in ascending public key order.
-func (s *Store) GetCandidates() ([]netmap.NodeInfo, error) {
-	ctx, cancel := s.request()
-	defer cancel()
-	clock, res, err := s.readNetwork(ctx, clientv3.OpGet(s.prefix+peerPrefix, clientv3.WithPrefix()))
-	if err != nil {
-		return nil, err
-	}
-	nodes, _, _, err := collectPeers(res, clock)
-	return nodes, err
 }
 
 func collectPeers(res *clientv3.TxnResponse, clock epochClock) ([]netmap.NodeInfo, []clientv3.Op, bool, error) {

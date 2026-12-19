@@ -11,7 +11,6 @@ import (
 	"github.com/nspcc-dev/neofs-node/pkg/morph/event"
 	netmapEvent "github.com/nspcc-dev/neofs-node/pkg/morph/event/netmap"
 	"github.com/nspcc-dev/neofs-node/pkg/util/state"
-	"github.com/nspcc-dev/neofs-sdk-go/netmap"
 	"go.etcd.io/etcd/client/pkg/v3/transport"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
@@ -36,18 +35,6 @@ func bindControlPlane(db *state.PersistentStorage, binding []byte, id string) er
 		return errors.New("storage node state belongs to another etcd catalog")
 	}
 	return nil
-}
-
-type membership interface {
-	GetCandidates() ([]netmap.NodeInfo, error)
-	UpdatePeerState([]byte, *big.Int) error
-}
-
-func (c *cfg) membership() membership {
-	if c.plane != nil {
-		return c.plane
-	}
-	return c.nCli
 }
 
 func initControlPlane(c *cfg, key *keys.PrivateKey) basics {

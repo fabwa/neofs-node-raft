@@ -103,12 +103,14 @@ func TestEtcdNetmap(t *testing.T) {
 		nodes[i].SetAttributes([][2]string{{"z", "z"}, {"a", "a"}})
 	}
 	concurrent(func(store *Store, i int) error { return store.AddPeer(nodes[i]) })
-	candidates, err := s.GetCandidates()
-	require.NoError(t, err)
-	require.Len(t, candidates, len(nodes))
-	require.True(t, slices.IsSortedFunc(candidates, func(a, b netmap.NodeInfo) int {
+	candidates := make([]netmap.NodeInfo, len(nodes))
+	for i := range nodes {
+		candidates[i], err = s.GetPeer(nodes[i].PublicKey())
+		require.NoError(t, err)
+	}
+	slices.SortFunc(candidates, func(a, b netmap.NodeInfo) int {
 		return bytes.Compare(a.PublicKey(), b.PublicKey())
-	}))
+	})
 	require.Equal(t, "a", candidates[0].GetAttributes()[0][0])
 	require.Equal(t, "z", nodes[0].GetAttributes()[0][0])
 	before, err := s.NetMap()
@@ -170,7 +172,7 @@ func TestEtcdNetmap(t *testing.T) {
 	require.Equal(t, a, m.Nodes()[0].PublicKey())
 	_, err = s.GetPeer(candidates[2].PublicKey())
 	require.ErrorIs(t, err, ErrPeerNotFound)
-	previous, err := s.NetmapByVersion(first.Version())
+	previous, err := s.readVersion(t.Context(), first.Version())
 	require.NoError(t, err)
 	require.Equal(t, first, previous)
 }
@@ -247,7 +249,7 @@ func TestNetmapVersionHistory(t *testing.T) {
 	require.Equal(t, first, m)
 	require.NoError(t, s.AddPeer(node))
 	require.EqualValues(t, previousSnapshots+2, tick().Version())
-	_, err = s.NetmapByVersion(first.Version())
+	_, err = s.readVersion(t.Context(), first.Version())
 	require.Error(t, err)
 	_, err = s.GetNetMapByEpoch(first.Epoch() + 1)
 	require.Error(t, err)

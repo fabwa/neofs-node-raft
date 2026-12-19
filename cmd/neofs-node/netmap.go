@@ -14,6 +14,7 @@ import (
 	"github.com/cenkalti/backoff/v4"
 	"github.com/nspcc-dev/neo-go/pkg/rpcclient"
 	netmaprpc "github.com/nspcc-dev/neofs-contract/rpc/netmap"
+	"github.com/nspcc-dev/neofs-node/pkg/controlplane"
 	"github.com/nspcc-dev/neofs-node/pkg/metrics"
 	netmapClient "github.com/nspcc-dev/neofs-node/pkg/morph/client/netmap"
 	"github.com/nspcc-dev/neofs-node/pkg/morph/event"
@@ -366,7 +367,18 @@ func initNetmapState(c *cfg) {
 // localCandidate returns the candidate record of the node if any. Its state
 // can be ahead of the network map.
 func (c *cfg) localCandidate() (*netmap.NodeInfo, error) {
-	candidates, err := c.membership().GetCandidates()
+	if c.plane != nil {
+		peer, err := c.plane.GetPeer(c.binPublicKey)
+		if errors.Is(err, controlplane.ErrPeerNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &peer, nil
+	}
+
+	candidates, err := c.nCli.GetCandidates()
 	if err != nil {
 		return nil, err
 	}
@@ -541,10 +553,12 @@ func (c *cfg) setMaintenanceStatus() error {
 	return nil
 }
 
-// calls UpdatePeerState operation of Netmap contract's client for the local node.
-// State setter is used to specify node state to switch to.
+// updateNetMapState announces the local node's state or removes it when state is nil.
 func (c *cfg) updateNetMapState(state *big.Int) error {
-	return c.membership().UpdatePeerState(c.key.PublicKey().Bytes(), state)
+	if c.plane != nil {
+		return c.plane.UpdatePeerState(c.binPublicKey, state)
+	}
+	return c.nCli.UpdatePeerState(c.key.PublicKey().Bytes(), state)
 }
 
 func (c *cfg) GetNetworkInfo() (netmap.NetworkInfo, error) {
