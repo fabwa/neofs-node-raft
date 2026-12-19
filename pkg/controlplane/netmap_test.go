@@ -1,0 +1,165 @@
+package controlplane
+
+import (
+	"bytes"
+	"context"
+	"math/big"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	netmapcore "github.com/nspcc-dev/neofs-node/pkg/core/netmap"
+	"github.com/nspcc-dev/neofs-sdk-go/netmap"
+	netmaptest "github.com/nspcc-dev/neofs-sdk-go/netmap/test"
+	protonetmap "github.com/nspcc-dev/neofs-sdk-go/proto/netmap"
+	"github.com/stretchr/testify/require"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"golang.org/x/sync/errgroup"
+)
+
+var _ netmapcore.Source = (*Store)(nil)
+
+func TestNetmapValidation(t *testing.T) {
+	s := new(Store)
+	require.Error(t, s.initNetwork(t.Context(), 0))
+	require.Error(t, s.initNetwork(t.Context(), -time.Second))
+	require.Error(t, s.AddPeer(netmap.NodeInfo{}))
+	for _, v := range []int64{-1, 4, 1<<32 + 1} {
+		require.Error(t, s.UpdatePeerState(nil, big.NewInt(v)))
+	}
+}
+
+func TestEtcdNetmap(t *testing.T) {
+	endpoint := os.Getenv("NEOFS_TEST_ETCD")
+	if endpoint == "" {
+		t.Skip("set NEOFS_TEST_ETCD to a test etcd endpoint")
+	}
+	kv, err := clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second})
+	require.NoError(t, err)
+	prefix := "/neofs-netmap-test/" + uuid.NewString() + "/"
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := kv.Delete(ctx, prefix, clientv3.WithPrefix())
+		require.NoError(t, err)
+		require.NoError(t, kv.Close())
+	})
+	open := func() *Store {
+		s := newStore(t.Context(), kv, prefix)
+		s.magic, s.maxObjectSize, s.tombstoneLifetime = 123, 4096, 2
+		return s
+	}
+	const duration = time.Hour
+	concurrent := func(f func(*Store, int) error) {
+		t.Helper()
+		var g errgroup.Group
+		for i := range 8 {
+			g.Go(func() error {
+				store := open()
+				if err := store.initNetwork(t.Context(), duration); err != nil {
+					return err
+				}
+				return f(store, i)
+			})
+		}
+		require.NoError(t, g.Wait())
+	}
+
+	s := open()
+	_, err = s.Epoch()
+	require.Error(t, err)
+	concurrent(func(store *Store, _ int) error { _, err := store.Epoch(); return err })
+	require.NoError(t, s.initNetwork(t.Context(), duration))
+	require.Error(t, s.initNetwork(t.Context(), 2*duration))
+	for _, alter := range []func(*Store){
+		func(s *Store) { s.magic++ },
+		func(s *Store) { s.maxObjectSize++ },
+		func(s *Store) { s.tombstoneLifetime++ },
+	} {
+		wrong := open()
+		alter(wrong)
+		require.Error(t, wrong.initNetwork(t.Context(), duration))
+	}
+	now := time.Now()
+	_, err = s.Tick(t.Context(), now)
+	require.NoError(t, err)
+	for epoch := range uint64(2) {
+		m, err := s.GetNetMapByEpoch(epoch)
+		require.NoError(t, err)
+		require.Equal(t, epoch, m.Epoch())
+		require.Equal(t, epoch, m.Version())
+		require.Empty(t, m.Nodes())
+	}
+	_, err = s.GetNetMapByEpoch(2)
+	require.Error(t, err)
+
+	nodes := make([]netmap.NodeInfo, 8)
+	for i := range nodes {
+		nodes[i] = netmaptest.NodeInfo()
+		nodes[i].SetAttributes([][2]string{{"z", "z"}, {"a", "a"}})
+	}
+	concurrent(func(store *Store, i int) error { return store.AddPeer(nodes[i]) })
+	candidates, err := s.GetCandidates()
+	require.NoError(t, err)
+	require.Len(t, candidates, len(nodes))
+	require.True(t, slices.IsSortedFunc(candidates, func(a, b netmap.NodeInfo) int {
+		return bytes.Compare(a.PublicKey(), b.PublicKey())
+	}))
+	require.Equal(t, "a", candidates[0].GetAttributes()[0][0])
+	require.Equal(t, "z", nodes[0].GetAttributes()[0][0])
+	before, err := s.NetMap()
+	require.NoError(t, err)
+	require.Empty(t, before.Nodes())
+
+	now = now.Add(duration)
+	concurrent(func(store *Store, _ int) error { _, err := store.Tick(t.Context(), now); return err })
+	first, err := s.NetMap()
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), first.Epoch())
+	require.Equal(t, candidates, first.Nodes())
+
+	maintenance := big.NewInt(int64(protonetmap.NodeInfo_MAINTENANCE))
+	online := big.NewInt(int64(protonetmap.NodeInfo_ONLINE))
+	a, b := candidates[0].PublicKey(), candidates[1].PublicKey()
+	require.NoError(t, s.UpdatePeerState(a, maintenance))
+	require.NoError(t, s.UpdatePeerState(b, nil))
+	s = open()
+	require.NoError(t, s.initNetwork(t.Context(), duration))
+	require.NotEmpty(t, s.NetworkID())
+	reopened := open()
+	require.NoError(t, reopened.initNetwork(t.Context(), duration))
+	require.Equal(t, s.NetworkID(), reopened.NetworkID())
+	p, err := s.GetPeer(a)
+	require.NoError(t, err)
+	require.True(t, p.IsMaintenance())
+	_, err = s.GetPeer(b)
+	require.ErrorIs(t, err, ErrPeerNotFound)
+	require.ErrorIs(t, s.UpdatePeerState(b, online), ErrPeerNotFound)
+
+	now = now.Add(duration)
+	_, err = s.Tick(t.Context(), now)
+	require.NoError(t, err)
+	m, err := s.NetMap()
+	require.NoError(t, err)
+	require.Equal(t, uint64(3), m.Epoch())
+	require.Len(t, m.Nodes(), len(nodes)-1)
+	require.True(t, m.Nodes()[0].IsMaintenance())
+	require.NoError(t, s.UpdatePeerState(a, online))
+
+	// A prolonged outage advances one epoch, giving survivors time to heartbeat.
+	now = now.Add(100 * duration)
+	concurrent(func(store *Store, _ int) error { _, err := store.Tick(t.Context(), now); return err })
+	m, err = s.NetMap()
+	require.NoError(t, err)
+	require.Equal(t, uint64(4), m.Epoch())
+	require.Len(t, m.Nodes(), 1)
+	require.True(t, m.Nodes()[0].IsOnline())
+	require.Equal(t, a, m.Nodes()[0].PublicKey())
+	_, err = s.GetPeer(candidates[2].PublicKey())
+	require.ErrorIs(t, err, ErrPeerNotFound)
+	previous, err := s.NetmapByVersion(2)
+	require.NoError(t, err)
+	require.Equal(t, first, previous)
+}
