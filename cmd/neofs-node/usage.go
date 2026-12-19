@@ -14,8 +14,7 @@ func (c *cfg) runUsage(ctx context.Context) {
 	if !c.needBootstrap() {
 		return
 	}
-	const reportInterval = 5 * time.Second
-	ticker := time.NewTicker(reportInterval)
+	ticker := time.NewTicker(controlplane.UsageReportInterval)
 	defer ticker.Stop()
 	for {
 		if err := c.reportUsage(ctx); err != nil && ctx.Err() == nil {

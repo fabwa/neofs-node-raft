@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	etcd "go.etcd.io/etcd/client/v3"
@@ -21,8 +22,11 @@ type ContainerUsage struct {
 }
 
 const (
+	// UsageReportInterval is the time between storage node usage reports.
+	UsageReportInterval = 5 * time.Second
+	// Keep the last complete report for four reporting intervals.
+	usageLeaseSeconds = int64(4 * UsageReportInterval / time.Second)
 	usagePageSize     = 256
-	usageLeaseSeconds = 20 // four reporting intervals
 	// Keep transactions and read responses below etcd's default size limits.
 	usagePagesPerWrite = 16
 	usagePagesPerRead  = 32
