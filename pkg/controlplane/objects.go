@@ -65,7 +65,8 @@ func (o ObjectSource) read(ctx context.Context, keys ...string) (*etcd.TxnRespon
 	}
 	// Ask a leaderless member to fail promptly instead of waiting for
 	// the entire per-request timeout on every metadata lookup.
-	call, done := context.WithTimeout(etcd.WithRequireLeader(ctx), 750*time.Millisecond)
+	const quorumReadBudget = 750 * time.Millisecond
+	call, done := context.WithTimeout(etcd.WithRequireLeader(ctx), quorumReadBudget)
 	r, err := o.store.read(call, ops...)
 	done()
 	if err == nil || ctx.Err() != nil || !transientReadError(err) {

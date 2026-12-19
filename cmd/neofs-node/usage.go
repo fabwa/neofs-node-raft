@@ -14,8 +14,9 @@ func (c *cfg) runUsage(ctx context.Context) {
 	if !c.needBootstrap() {
 		return
 	}
-	t := time.NewTicker(5 * time.Second)
-	defer t.Stop()
+	const reportInterval = 5 * time.Second
+	ticker := time.NewTicker(reportInterval)
+	defer ticker.Stop()
 	for {
 		if err := c.reportUsage(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("publish storage usage", zap.Error(err))
@@ -23,15 +24,14 @@ func (c *cfg) runUsage(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-ticker.C:
 		}
 	}
 }
 
 func (c *cfg) reportUsage(ctx context.Context) error {
-	st := c.cfgObject.cfgLocalStorage.localStorage
 	// A partial scan must not replace the previous leased report.
-	totals, err := st.ContainerUsage(ctx)
+	totals, err := c.cfgObject.cfgLocalStorage.localStorage.ContainerUsage(ctx)
 	if err != nil {
 		return err
 	}

@@ -177,14 +177,15 @@ func (s *Store) readNodeUsage(ctx context.Context, rev int64, key string, usage 
 	seen := make(map[cid.ID]struct{})
 	var count int
 	for start := prefix; ; {
-		r, err = s.get(ctx, start, etcd.WithRange(etcd.GetPrefixRangeEnd(prefix)), etcd.WithRev(rev), etcd.WithLimit(32))
+		r, err = s.get(ctx, start, etcd.WithRange(etcd.GetPrefixRangeEnd(prefix)), etcd.WithRev(rev), etcd.WithLimit(usagePagesPerRead))
 		if err != nil {
 			return err
 		}
 		for _, kv := range r.Kvs {
 			index := strings.TrimPrefix(string(kv.Key), prefix)
 			i, err := strconv.Atoi(index)
-			if err != nil || i < 0 || i >= pages || strconv.Itoa(i) != index || kv.Lease != marker.Lease || kv.ModRevision > marker.ModRevision {
+			if err != nil || i < 0 || i >= pages || strconv.Itoa(i) != index ||
+				kv.Lease != marker.Lease || kv.ModRevision > marker.ModRevision {
 				return errors.New("inconsistent usage page")
 			}
 			var rows []struct {

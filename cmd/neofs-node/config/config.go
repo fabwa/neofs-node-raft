@@ -63,11 +63,13 @@ func (c *Config) Normalize() {
 		field.Normalize()
 	}
 	if len(c.ControlPlane.Endpoints) > 0 {
+		// Both options allow an explicit zero to disable their respective policies.
+		const defaultCleanupThreshold = 3 // epochs, same as the netmap contract
 		if !c.IsSet("control_plane.object_grace_period") {
 			c.ControlPlane.ObjectGracePeriod = time.Minute
 		}
 		if !c.IsSet("control_plane.cleanup_threshold") {
-			c.ControlPlane.CleanupThreshold = 3
+			c.ControlPlane.CleanupThreshold = defaultCleanupThreshold
 		}
 	}
 	c.Prometheus.Normalize(serviceconfig.MetricsAddressDefault)

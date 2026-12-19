@@ -35,10 +35,10 @@ func (noNames) HasUser(string, user.ID) (bool, error) {
 }
 
 func (a containerAuth) authorize(ctx context.Context, s *Store, owner user.ID, id cid.ID, verb session.ContainerVerb, op v2.Verb) error {
-	if len(a.pub) != 33 {
+	var key neofsecdsa.PublicKeyRFC6979
+	if len(a.pub) != key.MaxEncodedSize() {
 		return errors.New("expected a compressed ECDSA public key")
 	}
-	var key neofsecdsa.PublicKeyRFC6979
 	if err := key.Decode(a.pub); err != nil {
 		return fmt.Errorf("container signer: %w", err)
 	}
@@ -80,7 +80,8 @@ func (a containerAuth) authorize(ctx context.Context, s *Store, owner user.ID, i
 	if err != nil {
 		return err
 	}
-	if legacy.Issuer() != owner || !legacy.ValidAt(clock.Epoch) || !legacy.AssertVerb(verb) || (!id.IsZero() && !legacy.AppliedTo(id)) || !legacy.AssertAuthKey(&key) {
+	if legacy.Issuer() != owner || !legacy.ValidAt(clock.Epoch) || !legacy.AssertVerb(verb) ||
+		(!id.IsZero() && !legacy.AppliedTo(id)) || !legacy.AssertAuthKey(&key) {
 		return errors.New("unauthorized container session")
 	}
 	return nil
@@ -197,6 +198,7 @@ func (a containerAuth) verifyEACL(ctx context.Context, s *Store, c container.Con
 		if !bytes.Equal(enc.MarshalMessage(req.GetBody().GetEacl()), data) {
 			return false, errors.New("inconsistent eACL request")
 		}
+		// SetExtendedACL carries the signed container revision from API 2.27.
 		v := req.MetaHeader.GetVersion()
 		if v.GetMajor() > 2 || (v.GetMajor() == 2 && v.GetMinor() >= 27) {
 			if err := checkRevision(c, req.Body.ContainerRevision); err != nil {

@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// newStore isolates a test network under its own key prefix.
+func newStore(ctx context.Context, kv *etcd.Client, prefix string) *Store {
+	return &Store{ctx: ctx, kv: kv, cleanupThreshold: 3, prefix: strings.TrimRight(prefix, "/") + "/"}
+}
 
 // With a compaction or outage between the initial scan and the watch, the
 // next scan must find all previously committed deletion markers.

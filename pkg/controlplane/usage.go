@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
-	"time"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	etcd "go.etcd.io/etcd/client/v3"
@@ -20,7 +20,13 @@ type ContainerUsage struct {
 	Objects uint64
 }
 
-const usagePageSize = 256
+const (
+	usagePageSize     = 256
+	usageLeaseSeconds = 20 // four reporting intervals
+	// Keep transactions and read responses below etcd's default size limits.
+	usagePagesPerWrite = 16
+	usagePagesPerRead  = 32
+)
 
 // PublishUsage replaces the node's entire report, including empty reports.
 // Readers use the lease ID of the current marker to select one generation.
@@ -29,9 +35,9 @@ func (s *Store) PublishUsage(ctx context.Context, key []byte, usage []ContainerU
 	if len(key) == 0 {
 		return errors.New("missing reporting node")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	lease, err := s.kv.Grant(ctx, 20)
+	lease, err := s.kv.Grant(ctx, usageLeaseSeconds)
 	if err != nil {
 		return err
 	}
@@ -50,18 +56,15 @@ func (s *Store) PublishUsage(ctx context.Context, key []byte, usage []ContainerU
 		return nil
 	}
 	var pages int
-	for len(usage) > 0 {
-		n := min(usagePageSize, len(usage))
-		data, err := json.Marshal(usage[:n])
+	for page := range slices.Chunk(usage, usagePageSize) {
+		data, err := json.Marshal(page)
 		if err != nil {
 			return err
 		}
 		k := fmt.Sprintf("%spages/%d/%d", base, lease.ID, pages)
 		ops = append(ops, etcd.OpPut(k, string(data), opts))
 		pages++
-		usage = usage[n:]
-		// Cap each transaction well below the default etcd request limit.
-		if len(ops) == 16 {
+		if len(ops) == usagePagesPerWrite {
 			if err = commit(); err != nil {
 				return err
 			}

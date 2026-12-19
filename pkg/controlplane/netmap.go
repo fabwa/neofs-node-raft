@@ -25,6 +25,7 @@ const (
 	clockKey          = "network/clock"
 	peerPrefix        = "network/peers/"
 	peerChange        = "network/changed"
+	maxCleanupBatch   = 64 // reserve room for clock and map writes in the same etcd transaction
 	previousSnapshots = 10 // netmap contract DefaultSnapshotCount
 )
 
@@ -63,7 +64,7 @@ func (s *Store) initNetwork(ctx context.Context, duration time.Duration) error {
 	if duration <= 0 {
 		return errors.New("epoch duration must be positive")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	id := uuid.NewString()
 	clock := epochClock{
@@ -371,7 +372,7 @@ func collectPeers(res *clientv3.TxnResponse, clock epochClock) ([]netmap.NodeInf
 			expired = expired || clock.Epoch-p.Seen-1 == clock.CleanupThreshold
 			// Limit cleanup to stay within the default etcd transaction size.
 			// Additional expired entries are invisible and swept next epoch.
-			if len(cleanup) < 64 {
+			if len(cleanup) < maxCleanupBatch {
 				cleanup = append(cleanup, clientv3.OpDelete(string(kv.Key)))
 			}
 			continue
@@ -384,7 +385,7 @@ func collectPeers(res *clientv3.TxnResponse, clock epochClock) ([]netmap.NodeInf
 // Tick advances the epoch and publishes a new map only on a membership change.
 // Every node may call Tick. The clock and map advance in a single transaction.
 func (s *Store) Tick(ctx context.Context, now time.Time) (uint64, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	for {
 		clock, _, err := s.readNetwork(ctx)

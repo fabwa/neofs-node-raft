@@ -22,6 +22,8 @@ import (
 	etcd "go.etcd.io/etcd/client/v3"
 )
 
+var minContainerAPIVersion = version.New(2, 22)
+
 const (
 	containerPrefix   = "containers/"
 	deletionPrefix    = "deleted/"
@@ -88,7 +90,7 @@ func (s *Store) List(owner user.ID) ([]cid.ID, error) {
 // Put reserves the original descriptor hash forever. Later updates increment
 // Revision without changing that ID.
 func (s *Store) Put(ctx context.Context, c container.Container, pub, sig, token []byte, t *eacl.Table, eaclPub, eaclSig, original []byte) (cid.ID, error) {
-	if c.Revision() != 0 || c.Version().Compare(version.New(2, 22)) < 0 {
+	if c.Revision() != 0 || c.Version().Compare(minContainerAPIVersion) < 0 {
 		return cid.ID{}, errors.New("invalid new container revision or version")
 	}
 	policy := c.PlacementPolicy()
@@ -220,7 +222,7 @@ func validateTable(c container.Container, id cid.ID, t eacl.Table) error {
 	if !c.BasicACL().Extendable() {
 		return errors.New("container basic ACL forbids extension")
 	}
-	if t.GetCID() != id || t.Version().Compare(version.New(2, 22)) < 0 {
+	if t.GetCID() != id || t.Version().Compare(minContainerAPIVersion) < 0 {
 		return errors.New("invalid eACL ID or version")
 	}
 	for _, record := range t.Records() {

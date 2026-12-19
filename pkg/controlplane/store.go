@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
@@ -15,7 +14,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const requestTimeout = 5 * time.Second
+const (
+	requestTimeout      = 5 * time.Second
+	readAttemptTimeout  = 300 * time.Millisecond
+	quorumReadRetries   = 3
+	followerReadRetries = 10
+)
 
 // Store scopes all network state to one etcd namespace. The caller owns the client.
 type Store struct {
@@ -29,11 +33,6 @@ type Store struct {
 	maxObjectSize     uint64
 	tombstoneLifetime uint64
 	cleanupThreshold  uint64
-}
-
-// newStore binds a network to a namespace on a shared etcd cluster.
-func newStore(ctx context.Context, kv *clientv3.Client, prefix string) *Store {
-	return &Store{ctx: ctx, kv: kv, cleanupThreshold: 3, prefix: strings.TrimRight(prefix, "/") + "/"}
 }
 
 func (s *Store) request() (context.Context, context.CancelFunc) {
@@ -70,16 +69,16 @@ func (s *Store) read(ctx context.Context, ops ...clientv3.Op) (*clientv3.TxnResp
 	// endpoint. Keep a final full-budget attempt for slow quorum reads.
 	retries := 0
 	if len(s.kv.Endpoints()) > 1 {
-		retries = 3
+		retries = quorumReadRetries
 		if local {
-			retries = 10
+			retries = followerReadRetries
 		}
 	}
 	for i := 0; ; i++ {
 		call := ctx
 		var cancel context.CancelFunc
 		if i < retries {
-			call, cancel = context.WithTimeout(ctx, 300*time.Millisecond)
+			call, cancel = context.WithTimeout(ctx, readAttemptTimeout)
 		}
 		r, err := s.kv.Txn(call).If(s.matchesNetwork()).Then(ops...).Commit()
 		if cancel != nil {
@@ -112,9 +111,11 @@ func (s *Store) get(ctx context.Context, key string, opts ...clientv3.OpOption) 
 // Open creates the network on first use, or verifies the parameters stored
 // by its first member. The magic number scopes both keys and request signatures.
 func Open(ctx context.Context, kv *clientv3.Client, magic uint32, duration time.Duration, maxObjectSize, tombstoneLifetime, cleanupThreshold uint64) (*Store, error) {
-	s := newStore(ctx, kv, fmt.Sprintf("/neofs/v1/%d/", magic))
-	s.magic, s.maxObjectSize, s.tombstoneLifetime = magic, maxObjectSize, tombstoneLifetime
-	s.cleanupThreshold = cleanupThreshold
+	s := &Store{
+		ctx: ctx, kv: kv, prefix: fmt.Sprintf("/neofs/v1/%d/", magic),
+		magic: magic, maxObjectSize: maxObjectSize, tombstoneLifetime: tombstoneLifetime,
+		cleanupThreshold: cleanupThreshold,
+	}
 	if err := s.initNetwork(ctx, duration); err != nil {
 		return nil, err
 	}

@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
@@ -13,7 +14,7 @@ func TestPublishUsage(t *testing.T) {
 	s := catalogStore(t)
 	ctx := t.Context()
 	key := []byte{1}
-	report := make([]ContainerUsage, 16*usagePageSize+1)
+	report := make([]ContainerUsage, usagePagesPerWrite*usagePageSize+1)
 	for i := range report {
 		report[i] = ContainerUsage{ID: cidtest.ID(), Bytes: uint64(i + 1), Objects: 1}
 	}
@@ -21,8 +22,9 @@ func TestPublishUsage(t *testing.T) {
 	prefix := s.prefix + "usage/01/"
 	result, err := s.kv.Get(ctx, prefix, etcd.WithPrefix())
 	require.NoError(t, err)
-	require.Len(t, result.Kvs, 18)
-	require.Equal(t, "17", string(result.Kvs[0].Value))
+	const pages = usagePagesPerWrite + 1
+	require.Len(t, result.Kvs, pages+1) // pages and the current marker
+	require.Equal(t, strconv.Itoa(pages), string(result.Kvs[0].Value))
 	firstLease := result.Kvs[0].Lease
 	require.NotZero(t, firstLease)
 	for _, v := range result.Kvs[1:] {
