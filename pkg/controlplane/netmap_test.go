@@ -3,6 +3,7 @@ package controlplane
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"math/big"
 	"os"
 	"slices"
@@ -162,4 +163,43 @@ func TestEtcdNetmap(t *testing.T) {
 	previous, err := s.NetmapByVersion(2)
 	require.NoError(t, err)
 	require.Equal(t, first, previous)
+}
+
+func TestDecommissionedPeer(t *testing.T) {
+	s := catalogStore(t)
+	ctx := t.Context()
+	node, other := netmaptest.NodeInfo(), netmaptest.NodeInfo()
+	require.NoError(t, s.AddPeer(node))
+	require.NoError(t, s.AddPeer(other))
+	now := time.Now().Add(2 * time.Hour)
+	_, err := s.Tick(ctx, now)
+	require.NoError(t, err)
+	key := node.PublicKey()
+	suffix := hex.EncodeToString(key)
+	// Match the Console's atomic block, removal and netmap change notification.
+	_, err = s.kv.Txn(ctx).Then(
+		clientv3.OpPut(s.prefix+"network/blocked/"+suffix, ""),
+		clientv3.OpDelete(s.prefix+peerPrefix+suffix),
+		clientv3.OpPut(s.prefix+peerChange, ""),
+	).Commit()
+	require.NoError(t, err)
+
+	// A stale process cannot bring the identity back through either path.
+	online := big.NewInt(int64(protonetmap.NodeInfo_ONLINE))
+	require.ErrorContains(t, s.UpdatePeerState(key, online), "decommissioned")
+	require.ErrorContains(t, s.AddPeer(node), "decommissioned")
+	_, err = s.GetPeer(key)
+	require.ErrorIs(t, err, ErrPeerNotFound)
+	require.NoError(t, s.UpdatePeerState(other.PublicKey(), online))
+
+	current, err := s.NetMap()
+	require.NoError(t, err)
+	require.Len(t, current.Nodes(), 2)
+	_, err = s.Tick(ctx, now.Add(time.Hour))
+	require.NoError(t, err)
+	next, err := s.NetMap()
+	require.NoError(t, err)
+	require.Len(t, next.Nodes(), 1)
+	require.Equal(t, other.PublicKey(), next.Nodes()[0].PublicKey())
+	require.ErrorContains(t, s.AddPeer(node), "decommissioned")
 }

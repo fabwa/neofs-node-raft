@@ -227,10 +227,14 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 	ctx, cancel := s.request()
 	defer cancel()
 	k := s.prefix + peerPrefix + hex.EncodeToString(key)
+	blocked := s.prefix + "network/blocked/" + hex.EncodeToString(key)
 	for {
-		clock, res, err := s.readNetwork(ctx, clientv3.OpGet(k))
+		clock, res, err := s.readNetwork(ctx, clientv3.OpGet(k), clientv3.OpGet(blocked))
 		if err != nil {
 			return err
+		}
+		if res.Responses[2].GetResponseRange().Count != 0 {
+			return errors.New("storage node was decommissioned")
 		}
 		var (
 			p   candidate
@@ -269,6 +273,7 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 		// with a tick, without requiring one comparison per netmap entry.
 		written, err := s.kv.Txn(ctx).If(
 			s.matchesNetwork(),
+			clientv3.Compare(clientv3.Version(blocked), "=", 0),
 			clientv3.Compare(clientv3.ModRevision(k), "=", rev),
 			clientv3.Compare(clientv3.ModRevision(s.prefix+clockKey), "<", res.Header.Revision+1),
 		).Then(op, clientv3.OpPut(s.prefix+peerChange, "")).Commit()
