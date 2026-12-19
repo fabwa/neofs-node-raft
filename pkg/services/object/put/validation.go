@@ -133,14 +133,16 @@ func (t *validatingTarget) Write(p []byte) (n int, err error) {
 		}
 	}
 
+	// Check the attempted size before forwarding. A rejected chunk must
+	// neither reach storage nor mask an error from a downstream writer.
+	if err = t.checkQuotaLimits(t.cachedHeader, t.writtenPayload+chunkLn); err != nil {
+		return 0, err
+	}
 	n, err = t.nextTarget.Write(p)
 	if err == nil {
 		t.writtenPayload += uint64(n)
 	}
-
-	err = t.checkQuotaLimits(t.cachedHeader, t.writtenPayload)
-
-	return
+	return n, err
 }
 
 func (t *validatingTarget) Close() (oid.ID, error) {
