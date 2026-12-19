@@ -30,21 +30,18 @@ func (c *cfg) runUsage(ctx context.Context) {
 
 func (c *cfg) reportUsage(ctx context.Context) error {
 	st := c.cfgObject.cfgLocalStorage.localStorage
-	ids, err := st.ListContainers(ctx)
+	// A partial scan must not replace the previous leased report.
+	totals, err := st.ContainerUsage(ctx)
 	if err != nil {
 		return err
 	}
-	report := make([]controlplane.ContainerUsage, 0, len(ids))
-	for _, id := range ids {
+	report := make([]controlplane.ContainerUsage, 0, len(totals))
+	for id, info := range totals {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		size, count, err := st.ContainerInfo(ctx, id)
-		if err != nil {
-			return err
-		}
-		if size != 0 || count != 0 {
-			report = append(report, controlplane.ContainerUsage{ID: id, Bytes: size, Objects: count})
+		if info.StorageSize != 0 || info.ObjectsNumber != 0 {
+			report = append(report, controlplane.ContainerUsage{ID: id, Bytes: info.StorageSize, Objects: info.ObjectsNumber})
 		}
 	}
 	return c.plane.PublishUsage(ctx, c.binPublicKey, report)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	meta "github.com/nspcc-dev/neofs-node/pkg/local_object_storage/metabase"
 	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"go.uber.org/zap"
@@ -83,6 +84,48 @@ func (e *StorageEngine) ListContainers(_ context.Context) ([]cid.ID, error) {
 	}
 
 	return result, nil
+}
+
+// ContainerUsage sums physical usage across all local shards. Unlike the
+// best-effort ListContainers and ContainerInfo methods, it returns no results
+// if any shard cannot be read. Callers can publish the totals after it returns.
+func (e *StorageEngine) ContainerUsage(ctx context.Context) (map[cid.ID]meta.ContainerInfo, error) {
+	e.blockMtx.RLock()
+	defer e.blockMtx.RUnlock()
+
+	if e.blockErr != nil {
+		return nil, e.blockErr
+	}
+
+	totals := make(map[cid.ID]meta.ContainerInfo)
+	for _, sh := range e.unsortedShards() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ids, err := sh.ListContainers()
+		if err != nil {
+			e.reportShardError(sh, "can't get list of containers", err)
+			return nil, fmt.Errorf("list containers in shard %s: %w", sh.ID(), err)
+		}
+		for _, id := range ids {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			info, err := sh.ContainerInfo(id)
+			if err != nil {
+				e.reportShardError(sh, "can't get container size", err, zap.Stringer("container_id", id))
+				return nil, fmt.Errorf("read usage of container %s in shard %s: %w", id, sh.ID(), err)
+			}
+			total := totals[id]
+			total.StorageSize += info.StorageSize
+			total.ObjectsNumber += info.ObjectsNumber
+			totals[id] = total
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return totals, nil
 }
 
 // DeleteContainer deletes container's objects that engine stores.
