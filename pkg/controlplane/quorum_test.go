@@ -142,8 +142,9 @@ func TestEtcdQuorum(t *testing.T) {
 	}
 	first := leader()
 	for _, m := range members {
-		stores[m] = newStore(ctx, m.client, "/test/"+token)
-		require.NoError(t, stores[m].initNetwork(ctx))
+		catalog, err := Open(ctx, m.client, NetworkSettings{CleanupThreshold: 3, Duration: time.Hour})
+		require.NoError(t, err)
+		stores[m] = catalog
 	}
 	before := commit(first)
 	t.Log("stopping leader", first.name)

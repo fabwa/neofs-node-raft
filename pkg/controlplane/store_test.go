@@ -2,10 +2,11 @@ package controlplane
 
 import (
 	"context"
-	"strings"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
 	"github.com/stretchr/testify/require"
@@ -16,14 +17,37 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// newStore isolates a test network under its own key prefix.
-func newStore(ctx context.Context, kv *etcd.Client, prefix string) *Store {
+// newTestStore reserves a distinct prefix on the shared test endpoint.
+// Leave the network uninitialized so the netmap test can race first startup.
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	endpoint := os.Getenv("NEOFS_TEST_ETCD")
+	if endpoint == "" {
+		t.Skip("set NEOFS_TEST_ETCD to a test etcd endpoint")
+	}
+	kv, err := etcd.New(etcd.Config{Endpoints: []string{endpoint}, DialTimeout: requestTimeout})
+	require.NoError(t, err)
+	prefix := "/neofs-test/" + uuid.NewString() + "/"
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+		defer cancel()
+		_, err := kv.Delete(ctx, prefix, etcd.WithPrefix())
+		require.NoError(t, err)
+		require.NoError(t, kv.Close())
+	})
 	return &Store{
-		ctx:      ctx,
+		ctx:      t.Context(),
 		kv:       kv,
 		settings: NetworkSettings{CleanupThreshold: 3, Duration: time.Hour},
-		prefix:   strings.TrimRight(prefix, "/") + "/",
+		prefix:   prefix,
 	}
+}
+
+func catalogStore(t *testing.T) *Store {
+	t.Helper()
+	s := newTestStore(t)
+	require.NoError(t, s.initNetwork(t.Context()))
+	return s
 }
 
 // With a compaction or outage between the initial scan and the watch, the
@@ -112,7 +136,7 @@ func TestRetryCatalogRead(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = kv.Close() })
-	s := newStore(t.Context(), kv, "/test")
+	s := &Store{kv: kv, prefix: "/test/"}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	r, err := s.read(ctx, etcd.OpGet("key"))

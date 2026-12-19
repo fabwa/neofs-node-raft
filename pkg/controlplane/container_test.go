@@ -1,9 +1,6 @@
 package controlplane
 
 import (
-	"context"
-	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -26,7 +23,6 @@ import (
 	usertest "github.com/nspcc-dev/neofs-sdk-go/user/test"
 	"github.com/nspcc-dev/neofs-sdk-go/version"
 	"github.com/stretchr/testify/require"
-	etcd "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -35,26 +31,6 @@ var (
 	_ containercore.Source     = (*Store)(nil)
 	_ containercore.EACLSource = (*Store)(nil)
 )
-
-func catalogStore(t *testing.T) *Store {
-	t.Helper()
-	address := os.Getenv("NEOFS_TEST_ETCD")
-	if address == "" {
-		t.Skip("set NEOFS_TEST_ETCD to test against etcd")
-	}
-	kv, err := etcd.New(etcd.Config{Endpoints: []string{address}, DialTimeout: 3 * time.Second})
-	require.NoError(t, err)
-	s := newStore(t.Context(), kv, fmt.Sprintf("test/catalog/%d", time.Now().UnixNano()))
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := kv.Delete(ctx, s.prefix, etcd.WithPrefix())
-		require.NoError(t, err)
-		require.NoError(t, kv.Close())
-	})
-	require.NoError(t, s.initNetwork(t.Context()))
-	return s
-}
 
 func catalogContainer(t *testing.T, owner user.ID) container.Container {
 	t.Helper()

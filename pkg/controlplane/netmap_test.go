@@ -2,15 +2,12 @@ package controlplane
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"math/big"
-	"os"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	netmapcore "github.com/nspcc-dev/neofs-node/pkg/core/netmap"
 	"github.com/nspcc-dev/neofs-sdk-go/netmap"
 	netmaptest "github.com/nspcc-dev/neofs-sdk-go/netmap/test"
@@ -34,24 +31,12 @@ func TestNetmapValidation(t *testing.T) {
 }
 
 func TestEtcdNetmap(t *testing.T) {
-	endpoint := os.Getenv("NEOFS_TEST_ETCD")
-	if endpoint == "" {
-		t.Skip("set NEOFS_TEST_ETCD to a test etcd endpoint")
-	}
-	kv, err := clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second})
-	require.NoError(t, err)
-	prefix := "/neofs-netmap-test/" + uuid.NewString() + "/"
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := kv.Delete(ctx, prefix, clientv3.WithPrefix())
-		require.NoError(t, err)
-		require.NoError(t, kv.Close())
-	})
+	s := newTestStore(t)
+	s.settings.Magic = 123
+	s.settings.MaxObjectSize = 4096
+	s.settings.TombstoneLifetime = 2
 	open := func() *Store {
-		s := newStore(t.Context(), kv, prefix)
-		s.settings.Magic, s.settings.MaxObjectSize, s.settings.TombstoneLifetime = 123, 4096, 2
-		return s
+		return &Store{ctx: s.ctx, kv: s.kv, prefix: s.prefix, settings: s.settings}
 	}
 	concurrent := func(f func(*Store, int) error) {
 		t.Helper()
@@ -68,9 +53,8 @@ func TestEtcdNetmap(t *testing.T) {
 		require.NoError(t, g.Wait())
 	}
 
-	s := open()
 	duration := s.settings.Duration
-	_, err = s.Epoch()
+	_, err := s.Epoch()
 	require.Error(t, err)
 	concurrent(func(store *Store, _ int) error { _, err := store.Epoch(); return err })
 	require.NoError(t, s.initNetwork(t.Context()))
