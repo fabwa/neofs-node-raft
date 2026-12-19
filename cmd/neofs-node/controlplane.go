@@ -48,7 +48,7 @@ func (c *cfg) membership() membership {
 func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 	p := c.appCfg.ControlPlane
 	cfg := clientv3.Config{
-		Endpoints: p.Endpoints, Context: c.ctx, Logger: c.log.Named("etcd"),
+		Endpoints: p.Endpoints, Logger: c.log.Named("etcd"),
 		DialTimeout: 5 * time.Second,
 		// Stop picking a blackholed connection even if TCP has not closed it.
 		DialKeepAliveTime: 10 * time.Second, DialKeepAliveTimeout: 2 * time.Second,
@@ -61,8 +61,10 @@ func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 	}
 	kv, err := clientv3.New(cfg)
 	fatalOnErrDetails("create etcd client", err)
+	// The signal context ends before gRPC drains. Keep catalog requests alive
+	// until the API closers have finished and the client is closed.
 	c.onShutdown(func() { _ = kv.Close() })
-	plane, err := controlplane.Open(c.ctx, kv, p.Magic, p.EpochDuration, p.MaxObjectSize, p.TombstoneLifetime)
+	plane, err := controlplane.Open(kv.Ctx(), kv, p.Magic, p.EpochDuration, p.MaxObjectSize, p.TombstoneLifetime)
 	fatalOnErrDetails("open control plane", err)
 	ns := newNetworkState(c.log, uint64(p.Magic))
 	ns.updateEpochDuration(uint64(p.EpochDuration / time.Second))
