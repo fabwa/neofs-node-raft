@@ -555,7 +555,8 @@ func (c *cfg) GetNetworkInfo() (netmap.NetworkInfo, error) {
 		if err != nil {
 			return netmap.NetworkInfo{}, err
 		}
-		return buildNetworkInfo(nm.Version(), nm.Epoch(), c.networkState.magicNumber, 1000, netmapClient.NetworkConfiguration{
+		// The API expresses epochs in blocks. A catalog epoch is measured in seconds.
+		return buildNetworkInfo(nm.Version(), nm.Epoch(), c.networkState.magicNumber, time.Second.Milliseconds(), netmapClient.NetworkConfiguration{
 			MaxObjectSize:     c.plane.MaxObjectSize(),
 			EpochDuration:     c.networkState.CurrentEpochDuration(),
 			TombstoneLifetime: c.plane.TombstoneLifetime(),

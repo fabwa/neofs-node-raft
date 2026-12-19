@@ -17,6 +17,13 @@ import (
 	"go.uber.org/zap"
 )
 
+const (
+	etcdDialTimeout = 5 * time.Second
+	// Detect an unresponsive endpoint even if TCP has not closed the connection.
+	etcdKeepAliveInterval = 10 * time.Second
+	etcdKeepAliveTimeout  = 2 * time.Second
+)
+
 var controlPlaneIDKey = []byte("control_plane_id")
 
 // A new or misdirected catalog must never make existing containers appear
@@ -44,29 +51,31 @@ func (c *cfg) membership() membership {
 }
 
 func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
-	p := c.appCfg.ControlPlane
-	cfg := clientv3.Config{
-		Endpoints: p.Endpoints, Logger: c.log.Named("etcd"),
-		DialTimeout: 5 * time.Second,
-		// Stop picking a blackholed connection even if TCP has not closed it.
-		DialKeepAliveTime: 10 * time.Second, DialKeepAliveTimeout: 2 * time.Second,
+	settings := c.appCfg.ControlPlane
+	clientConfig := clientv3.Config{
+		Endpoints:            settings.Endpoints,
+		Logger:               c.log.Named("etcd"),
+		DialTimeout:          etcdDialTimeout,
+		DialKeepAliveTime:    etcdKeepAliveInterval,
+		DialKeepAliveTimeout: etcdKeepAliveTimeout,
 	}
-	if p.CA != "" {
-		info := transport.TLSInfo{TrustedCAFile: p.CA, CertFile: p.Cert, KeyFile: p.Key}
+	if settings.CA != "" {
+		info := transport.TLSInfo{TrustedCAFile: settings.CA, CertFile: settings.Cert, KeyFile: settings.Key}
 		var err error
-		cfg.TLS, err = info.ClientConfig()
+		clientConfig.TLS, err = info.ClientConfig()
 		fatalOnErrDetails("etcd TLS", err)
 	}
-	kv, err := clientv3.New(cfg)
+	kv, err := clientv3.New(clientConfig)
 	fatalOnErrDetails("create etcd client", err)
 	// The signal context ends before gRPC drains. Keep catalog requests alive
 	// until the API closers have finished and the client is closed.
 	c.onShutdown(func() { _ = kv.Close() })
-	plane, err := controlplane.Open(kv.Ctx(), kv, p.Magic, p.EpochDuration, p.MaxObjectSize, p.TombstoneLifetime, p.CleanupThreshold)
+	plane, err := controlplane.Open(kv.Ctx(), kv, settings.Magic, settings.EpochDuration,
+		settings.MaxObjectSize, settings.TombstoneLifetime, settings.CleanupThreshold)
 	fatalOnErrDetails("open control plane", err)
-	ns := newNetworkState(c.log, uint64(p.Magic))
-	ns.updateEpochDuration(uint64(p.EpochDuration / time.Second))
-	objects := plane.Objects(p.ObjectGracePeriod)
+	ns := newNetworkState(c.log, uint64(settings.Magic))
+	ns.updateEpochDuration(uint64(settings.EpochDuration / time.Second))
+	objects := plane.Objects(settings.ObjectGracePeriod)
 	return basics{
 		plane:        plane,
 		key:          key,
@@ -96,7 +105,10 @@ func (c *cfg) runDeletions(ctx context.Context) {
 // All nodes may drive the clock. Only the etcd transaction winner publishes
 // the next map. Re-read the committed epoch after a lost response or outage.
 func (c *cfg) runEpochs(ctx context.Context) {
-	ticker := time.NewTicker(min(time.Second, time.Duration(c.networkState.CurrentEpochDuration())*time.Second/4))
+	// Poll at least four times per epoch, even on short test networks.
+	const pollsPerEpoch = 4
+	epochDuration := time.Duration(c.networkState.CurrentEpochDuration()) * time.Second
+	ticker := time.NewTicker(min(time.Second, epochDuration/pollsPerEpoch))
 	defer ticker.Stop()
 	for {
 		select {
