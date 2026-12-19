@@ -157,7 +157,7 @@ func initApp(c *cfg) {
 	if c.plane == nil {
 		initAndLog(c, "morph notifications", listenMorphNotifications)
 	} else {
-		c.workers = append(c.workers, newWorkerFromFunc(c.runEpochs), newWorkerFromFunc(c.runDeletions))
+		c.workers = append(c.workers, newWorkerFromFunc(c.runEpochs), newWorkerFromFunc(c.runDeletions), newWorkerFromFunc(c.runUsage))
 	}
 
 	c.workers = append(c.workers, newWorkerFromFunc(c.configWatcher))
