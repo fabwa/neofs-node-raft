@@ -35,6 +35,7 @@ import (
 	sessionv2 "github.com/nspcc-dev/neofs-sdk-go/session/v2"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"github.com/nspcc-dev/neofs-sdk-go/version"
+	"google.golang.org/grpc/metadata"
 )
 
 // declared in API https://github.com/nspcc-dev/neofs-api/pull/358.
@@ -655,7 +656,7 @@ func (s *Server) List(ctx context.Context, req *protocontainer.ListRequest) (*pr
 		}
 	}
 
-	cs, err := s.contract.List(id)
+	cs, err := listContainers(ctx, s.contract, id)
 	if err != nil {
 		return s.makeFailedListResponse(err, req)
 	}
@@ -671,6 +672,29 @@ func (s *Server) List(ctx context.Context, req *protocontainer.ListRequest) (*pr
 		body.ContainerIds[i] = cs[i].ProtoMessage()
 	}
 	return s.makeListResponse(body, util.StatusOK, req)
+}
+
+// Private networks index container domains directly. An optional gRPC
+// metadata filter narrows a public all-owners list without changing the
+// protobuf API. Older nodes ignore it, so callers must verify the domain.
+func listContainers(ctx context.Context, c Contract, owner user.ID) ([]cid.ID, error) {
+	if owner.IsZero() {
+		names := metadata.ValueFromIncomingContext(ctx, "neofs-container-domain")
+		if resolver, ok := c.(interface{ ResolveContainer(string) (cid.ID, error) }); ok && len(names) > 0 {
+			if len(names) != 1 || names[0] == "" {
+				return nil, errors.New("expected one non-empty container domain")
+			}
+			id, err := resolver.ResolveContainer(names[0])
+			if errors.Is(err, apistatus.ErrContainerNotFound) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			return []cid.ID{id}, nil
+		}
+	}
+	return c.List(owner)
 }
 
 func (s *Server) makeSetEACLResponse(err error, req *protocontainer.SetExtendedACLRequest) (*protocontainer.SetExtendedACLResponse, error) {

@@ -436,6 +436,16 @@ func TestServer_Replicate(t *testing.T) {
 	objID := oidtest.ID()
 	req, _ := anyValidRequest(t, clientSigner, cnr, objID)
 
+	t.Run("metadata signing unavailable", func(t *testing.T) {
+		req, _ := anyValidRequest(t, clientSigner, cnr, objID)
+		req.SignObject = true
+		resp, err := noCallSrv.Replicate(t.Context(), req)
+		require.NoError(t, err)
+		require.EqualValues(t, 1028, resp.GetStatus().GetCode())
+		require.Equal(t, "object metadata signing is unavailable", resp.GetStatus().GetMessage())
+		require.Empty(t, resp.GetObjectSignature())
+	})
+
 	t.Run("invalid/unsupported signature format", func(t *testing.T) {
 		// note: verification is tested separately
 		for _, tc := range []struct {

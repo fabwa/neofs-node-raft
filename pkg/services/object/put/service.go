@@ -122,7 +122,8 @@ type cfg struct {
 
 	cnrSrc containercore.Source
 
-	fmtValidator *objectcore.FormatValidator
+	fmtValidator      *objectcore.FormatValidator
+	fmtValidatorChain objectcore.FSChain
 
 	fmtValidatorOpts []objectcore.FormatValidatorOption
 
@@ -157,8 +158,8 @@ func NewService(neoFSNet NeoFSNetwork, m *meta.Meta, q QuotaLimiter, p PaymentCh
 		opts[i](c)
 	}
 
-	var fmtValidatorChain objectcore.FSChain
-	if c.cnrClient != nil {
+	fmtValidatorChain := c.fmtValidatorChain
+	if fmtValidatorChain == nil && c.cnrClient != nil {
 		fmtValidatorChain = c.cnrClient.Morph()
 	}
 
@@ -237,6 +238,14 @@ func WithTombstoneVerifier(tv objectcore.TombVerifier) Option {
 func WithClientConstructor(v ClientConstructor) Option {
 	return func(c *cfg) {
 		c.clientConstructor = v
+	}
+}
+
+// WithFormatValidatorChain provides the script and name resolver used to
+// authenticate object headers independently of the container contract client.
+func WithFormatValidatorChain(chain objectcore.FSChain) Option {
+	return func(c *cfg) {
+		c.fmtValidatorChain = chain
 	}
 }
 

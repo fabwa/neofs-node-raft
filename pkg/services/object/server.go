@@ -1835,6 +1835,9 @@ func readReplicatedObjectPayload(payloadLen uint64, stream grpc.ServerStream, w 
 }
 
 func (s *Server) replicate(ctx context.Context, objMsg *protoobject.Object, sig *refs.Signature, signObject bool, stream grpc.ServerStream) ([]byte, *protostatus.Status, error) {
+	if signObject && s.meta == nil {
+		return nil, newBadRequestStatus("object metadata signing is unavailable"), nil
+	}
 	if objMsg.ObjectId == nil || len(objMsg.ObjectId.Value) == 0 {
 		return nil, newBadRequestStatus("ID field is missing/empty in the object field"), nil
 	}
