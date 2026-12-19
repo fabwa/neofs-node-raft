@@ -36,6 +36,7 @@ type validatingTarget struct {
 	checksum []byte
 
 	quotaLimiter    QuotaLimiter
+	billCnrOwner    bool
 	maxPayloadSz    uint64 // network config
 	payloadSz       uint64 // payload size of the streaming object from header
 	writtenPayload  uint64 // number of already written payload bytes
@@ -135,8 +136,7 @@ func (t *validatingTarget) Write(p []byte) (n int, err error) {
 
 	// A direct catalog accounts for physical bytes. Reject a known excess
 	// before forwarding the chunk to storage.
-	precheck := t.containerOwnerQuotas()
-	if precheck {
+	if t.billCnrOwner {
 		if err = t.checkQuotaLimits(t.cachedHeader, t.writtenPayload+chunkLn); err != nil {
 			return 0, err
 		}
@@ -146,7 +146,7 @@ func (t *validatingTarget) Write(p []byte) (n int, err error) {
 		t.writtenPayload += uint64(n)
 	}
 
-	if !precheck {
+	if !t.billCnrOwner {
 		err = t.checkQuotaLimits(t.cachedHeader, t.writtenPayload)
 	}
 
@@ -168,16 +168,11 @@ func (t *validatingTarget) Close() (oid.ID, error) {
 	return t.nextTarget.Close()
 }
 
-func (t *validatingTarget) containerOwnerQuotas() bool {
-	policy, ok := t.quotaLimiter.(interface{ EnforceContainerOwnerQuotas() bool })
-	return ok && policy.EnforceContainerOwnerQuotas()
-}
-
 func (t *validatingTarget) checkQuotaLimits(obj *object.Object, written uint64) error {
 	// header validation ensured values are non-zero before
 	cID := obj.GetContainerID()
 	owner := obj.Owner()
-	if t.containerOwnerQuotas() {
+	if t.billCnrOwner {
 		owner = t.cachedCnr.Owner()
 	}
 	softLeft, hardLeft, err := t.quotaLimiter.AvailableQuotasLeft(cID, owner)

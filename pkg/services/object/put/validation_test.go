@@ -45,11 +45,9 @@ func TestValidatingTargetWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			q := &testQuotaPolicy{soft: tc.limit, hard: tc.limit, err: tc.quotaErr}
 			v := &validatingTarget{
-				l: zap.NewNop(), nextTarget: &tc.writer, hash: sha256.New(), quotaLimiter: q,
+				l: zap.NewNop(), nextTarget: &tc.writer, hash: sha256.New(),
+				quotaLimiter: q, billCnrOwner: tc.catalog,
 				payloadSz: 8, writtenPayload: 3, cachedHeader: object.New(cidtest.ID(), usertest.ID()), cachedRepNumber: 1,
-			}
-			if tc.catalog {
-				v.quotaLimiter = catalogQuotas{q}
 			}
 			n, err := v.Write(chunk)
 			require.ErrorIs(t, err, tc.wantErr)

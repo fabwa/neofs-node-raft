@@ -86,6 +86,7 @@ func (p *Streamer) initTarget(prm *PutInitPrm) error {
 			nextTarget:   p.newDistrubutedWriter(prm),
 			fmt:          p.fmtValidator,
 			quotaLimiter: p.quotaLimiter,
+			billCnrOwner: p.billCnrOwner,
 			cachedCnr:    prm.cnr,
 			isECPart:     prm.ecPart.RuleIndex >= 0,
 			maxPayloadSz: p.maxPayloadSz,
@@ -163,6 +164,7 @@ func (p *Streamer) initTarget(prm *PutInitPrm) error {
 		fmt:              p.fmtValidator,
 		unpreparedObject: true,
 		quotaLimiter:     p.quotaLimiter,
+		billCnrOwner:     p.billCnrOwner,
 		cachedCnr:        prm.cnr,
 		isECPart:         prm.ecPart.RuleIndex >= 0,
 		nextTarget: newSlicingTarget(

@@ -137,6 +137,3 @@ func (o ObjectSource) GetEACL(id cid.ID) (eacl.Table, error) {
 	}
 	return eacl.Unmarshal(records[0].Value)
 }
-
-// EnforceContainerOwnerQuotas preserves the catalog's upload policy.
-func (o ObjectSource) EnforceContainerOwnerQuotas() bool { return true }

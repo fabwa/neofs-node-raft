@@ -21,10 +21,6 @@ type testQuotaPolicy struct {
 	err        error
 }
 
-type catalogQuotas struct{ *testQuotaPolicy }
-
-func (catalogQuotas) EnforceContainerOwnerQuotas() bool { return true }
-
 func (p *testQuotaPolicy) AvailableQuotasLeft(_ cid.ID, owner user.ID) (uint64, uint64, error) {
 	p.calls++
 	p.owner = owner
@@ -39,7 +35,7 @@ func TestContainerOwnerQuotas(t *testing.T) {
 	v.cachedCnr.SetOwner(owner)
 	require.NoError(t, v.checkQuotaLimits(obj, 6))
 	require.Equal(t, writer, q.owner)
-	v.quotaLimiter = catalogQuotas{q}
+	v.billCnrOwner = true
 	require.NoError(t, v.checkQuotaLimits(obj, 6))
 	require.Equal(t, owner, q.owner)
 	q.err = nil

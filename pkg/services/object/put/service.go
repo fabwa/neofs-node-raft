@@ -140,6 +140,7 @@ type cfg struct {
 	postPlacementReplicator PostPlacementReplicator
 
 	quotaLimiter QuotaLimiter
+	billCnrOwner bool
 	payments     PaymentChecker
 
 	nnsResolver session.NNSResolver
@@ -238,6 +239,14 @@ func WithTombstoneVerifier(tv objectcore.TombVerifier) Option {
 func WithClientConstructor(v ClientConstructor) Option {
 	return func(c *cfg) {
 		c.clientConstructor = v
+	}
+}
+
+// WithContainerOwnerQuotas charges the container owner and checks each chunk
+// before forwarding it. By default, PUT checks the object owner after writing.
+func WithContainerOwnerQuotas(enabled bool) Option {
+	return func(c *cfg) {
+		c.billCnrOwner = enabled
 	}
 }
 

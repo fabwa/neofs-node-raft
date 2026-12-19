@@ -258,13 +258,14 @@ func initObjectService(c *cfg) {
 
 	var auth objectcore.FSChain = c.cli
 	var quotaLimiter putsvc.QuotaLimiter
-	validator := putsvc.WithContainerClient(c.cCli)
+	var validator putsvc.Option
 	if c.plane != nil {
 		auth = c.plane
 		quotaLimiter = c.plane.Objects(c.appCfg.ControlPlane.ObjectGracePeriod)
 		validator = putsvc.WithFormatValidatorChain(auth)
 	} else {
 		quotaLimiter = initQuotas(c.cCli, c.cfgObject.quotasTTL)
+		validator = putsvc.WithContainerClient(c.cCli)
 	}
 	nnsResolver := nnscore.NewResolver(auth)
 	maxObjectSizeSrc := newCachedMaxObjectSizeSource(c.MaxObjectSize)
@@ -296,6 +297,7 @@ func initObjectService(c *cfg) {
 		putsvc.WithKeyStorage(keyStorage),
 		putsvc.WithClientConstructor(putConstructor),
 		validator,
+		putsvc.WithContainerOwnerQuotas(c.plane != nil),
 		putsvc.WithMaxSizeSource(maxObjectSizeSrc),
 		putsvc.WithObjectStorage(ls),
 		putsvc.WithContainerSource(c.cnrSrc),
