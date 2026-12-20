@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
 	"github.com/stretchr/testify/require"
@@ -96,7 +97,10 @@ func TestCatalogIdentityChanged(t *testing.T) {
 	s := catalogStore(t)
 	ctx := t.Context()
 	id := cidtest.ID()
-	_, err := s.kv.Put(ctx, s.prefix+identityKey, "another-network")
+	// A cached absence must not authorize removal on a different network.
+	_, err := s.Get(id)
+	require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
+	_, err = s.kv.Put(ctx, s.prefix+identityKey, "another-network")
 	require.NoError(t, err)
 
 	_, err = s.Objects(time.Minute).Get(id)
