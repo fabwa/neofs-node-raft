@@ -14,6 +14,8 @@ import (
 type ControlPlane struct {
 	Endpoints         []string      `mapstructure:"endpoints"`
 	Magic             uint32        `mapstructure:"magic"`
+	CacheTTL          time.Duration `mapstructure:"cache_ttl"`
+	QuotaCacheTTL     time.Duration `mapstructure:"quota_ttl"`
 	ObjectGracePeriod time.Duration `mapstructure:"object_grace_period"`
 	EpochDuration     time.Duration `mapstructure:"epoch_duration"`
 	CleanupThreshold  uint64        `mapstructure:"cleanup_threshold"`
@@ -28,6 +30,9 @@ type ControlPlane struct {
 func (p ControlPlane) Validate() error {
 	if len(p.Endpoints) == 0 || p.Magic == 0 || p.MaxObjectSize == 0 || p.TombstoneLifetime == 0 {
 		return errors.New("control_plane requires endpoints, magic, max_object_size and tombstone_lifetime")
+	}
+	if p.CacheTTL < 0 || p.QuotaCacheTTL < 0 {
+		return errors.New("control_plane cache durations cannot be negative")
 	}
 	if p.ObjectGracePeriod < 0 {
 		return errors.New("control_plane.object_grace_period cannot be negative")

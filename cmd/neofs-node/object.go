@@ -262,7 +262,11 @@ func initObjectService(c *cfg) {
 	var validator putsvc.Option
 	if c.plane != nil {
 		auth = c.plane
-		quotaLimiter = &controlplane.UploadQuotas{Source: c.plane.Objects(c.appCfg.ControlPlane.ObjectGracePeriod)}
+		quotas := c.plane.Objects(c.appCfg.ControlPlane.ObjectGracePeriod)
+		// Match upstream quota caching. A live read per chunk would detect
+		// new limits sooner, at the cost of a round trip during uploads.
+		quotas.CacheTTL = c.appCfg.ControlPlane.QuotaCacheTTL
+		quotaLimiter = &controlplane.UploadQuotas{Source: quotas}
 		validator = putsvc.WithFormatValidatorChain(auth)
 	} else {
 		quotaLimiter = initQuotas(c.cCli, c.cfgObject.quotasTTL)

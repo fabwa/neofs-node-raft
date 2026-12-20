@@ -53,12 +53,11 @@ type UploadQuotas struct {
 	refresh singleflight.Group
 }
 
-// AvailableQuotasLeft reuses a quorum result for at most one usage interval.
-// Every new PUT checks its policy first, advancing the revision floor. A
-// running stream also picks up changes when another request observes them.
+// AvailableQuotasLeft uses the configured object cache. In strict mode a
+// new PUT checks policy against quorum first, so chunks at the same revision
+// can share a quota refresh for one usage interval.
 func (q *UploadQuotas) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
-	if q.Source.grace > 0 {
-		// Keep the follower path and its accounting checks separate.
+	if q.Source.grace > 0 || q.Source.CacheTTL > 0 {
 		return q.Source.AvailableQuotasLeft(id, owner)
 	}
 

@@ -63,10 +63,19 @@ func (c *Config) Normalize() {
 		field.Normalize()
 	}
 	if len(c.ControlPlane.Endpoints) > 0 {
-		// Both options allow an explicit zero to disable their respective policies.
+		// An explicit zero disables each policy.
 		const defaultCleanupThreshold = 3 // epochs, same as the netmap contract
 		if !c.IsSet("control_plane.object_grace_period") {
 			c.ControlPlane.ObjectGracePeriod = time.Minute
+		}
+		// Keep explicit zero-grace deployments strict unless they opt into caching.
+		if c.ControlPlane.ObjectGracePeriod > 0 {
+			if !c.IsSet("control_plane.cache_ttl") {
+				c.ControlPlane.CacheTTL = fschainconfig.CacheTTLDefault
+			}
+			if !c.IsSet("control_plane.quota_ttl") {
+				c.ControlPlane.QuotaCacheTTL = fschainconfig.QuotaTTLDefault
+			}
 		}
 		if !c.IsSet("control_plane.cleanup_threshold") {
 			c.ControlPlane.CleanupThreshold = defaultCleanupThreshold

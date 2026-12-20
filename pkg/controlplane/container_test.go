@@ -308,3 +308,48 @@ func testObjectRequestPolicy(t *testing.T, grace time.Duration) {
 	_, err = containercore.GetEACL(third, src, id)
 	require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
 }
+
+// Another storage node can commit an eACL before this node observes its revision.
+func TestObjectPolicyCache(t *testing.T) {
+	ctx := t.Context()
+	s := catalogStore(t)
+	peer := &Store{ctx: ctx, kv: s.kv, prefix: s.prefix, settings: s.settings}
+	require.NoError(t, peer.initNetwork(ctx))
+	owner := usertest.User()
+	c := catalogContainer(t, owner.ID)
+	id, err := s.Put(ctx, c, owner.PublicKeyBytes, catalogSign(t, owner, c.Marshal()), nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+
+	src := s.Objects(time.Minute)
+	src.CacheTTL = 15 * time.Second
+	check := func(rev uint64, acl []byte) {
+		t.Helper()
+		cnr, table, err := src.GetPolicy(id)
+		require.NoError(t, err)
+		require.EqualValues(t, rev, cnr.Revision())
+		require.Equal(t, acl, table)
+	}
+	check(1, nil)
+	table := eacl.NewTableForContainer(id, nil)
+	put := func() {
+		t.Helper()
+		require.NoError(t, peer.PutEACL(ctx, table, owner.PublicKeyBytes, catalogSign(t, owner, table.Marshal()), nil, nil))
+	}
+	put()
+	check(1, nil)
+	// The node's regular epoch poll observes the new revision before expiry.
+	_, err = s.Tick(ctx, time.Now())
+	require.NoError(t, err)
+	check(2, table.Marshal())
+
+	table = eacl.NewTableForContainer(id, []eacl.Record{
+		eacl.ConstructRecord(eacl.ActionDeny, eacl.OperationGet, []eacl.Target{eacl.NewTargetByRole(eacl.RoleOthers)}),
+	})
+	put()
+	check(2, eacl.NewTableForContainer(id, nil).Marshal())
+	// Without a poll, expiry alone must force a quorum check.
+	s.floor.mu.Lock()
+	s.floor.confirmed = time.Now().Add(-src.CacheTTL)
+	s.floor.mu.Unlock()
+	check(3, table.Marshal())
+}

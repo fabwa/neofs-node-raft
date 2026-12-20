@@ -4,14 +4,14 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
 	etcd "go.etcd.io/etcd/client/v3"
 	"golang.org/x/sync/singleflight"
 )
 
-// Object lookups use only point reads. Authorization always needs fresh
-// quorum confirmation. Only upload quotas may reuse a recent confirmation.
+// Object lookups cache only quorum-confirmed point reads.
 type objectReads struct {
 	cache *lru.Cache[string, *etcd.TxnResponse]
 	next  singleflight.Group
@@ -23,11 +23,15 @@ func objectReadKey(keys []string) string {
 	return strings.Join(keys, "\x00")
 }
 
-func (s *Store) readObject(ctx context.Context, keys []string, ops []etcd.Op) (*etcd.TxnResponse, error) {
+func (s *Store) readObject(ctx context.Context, keys []string, ops []etcd.Op, ttl time.Duration) (*etcd.TxnResponse, error) {
 	key := objectReadKey(keys)
 	// A newer observed revision rules out reuse without a quorum check.
-	revision, _ := s.floor.snapshot()
+	revision, confirmed := s.floor.snapshot()
 	if cached, ok := s.objectReads.cache.Get(key); ok && cached.Header.Revision == revision {
+		// Never use a cached absence to authorize garbage collection.
+		if time.Since(confirmed) < ttl && len(cached.Responses[0].GetResponseRange().Kvs) != 0 {
+			return cached, nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

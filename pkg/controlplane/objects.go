@@ -53,6 +53,10 @@ func (f *revisionFloor) accept(rev int64, grace time.Duration) bool {
 type ObjectSource struct {
 	store *Store
 	grace time.Duration
+
+	// CacheTTL bounds reuse of a confirmed catalog revision. A newer
+	// observed revision invalidates cached reads before the TTL expires.
+	CacheTTL time.Duration
 }
 
 // Objects permits bounded follower reads during outages when grace is positive.
@@ -67,14 +71,14 @@ func (o ObjectSource) read(ctx context.Context, keys ...string) (*etcd.TxnRespon
 		ops[i] = etcd.OpGet(k)
 	}
 	if o.grace <= 0 {
-		r, err := o.store.readObject(ctx, keys, ops)
+		r, err := o.store.readObject(ctx, keys, ops, o.CacheTTL)
 		return r, false, err
 	}
 	// Ask a leaderless member to fail promptly instead of waiting for
 	// the entire per-request timeout on every metadata lookup.
 	const quorumReadBudget = 750 * time.Millisecond
 	call, done := context.WithTimeout(etcd.WithRequireLeader(ctx), quorumReadBudget)
-	r, err := o.store.read(call, ops...)
+	r, err := o.store.readObject(call, keys, ops, min(o.grace, o.CacheTTL))
 	done()
 	if err == nil || ctx.Err() != nil || !transientReadError(err) {
 		return r, false, err

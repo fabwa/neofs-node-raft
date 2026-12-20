@@ -67,33 +67,36 @@ is three. A candidate last seen at epoch 8 survives epoch 11 and expires
 at epoch 12. Set the threshold to zero to disable stale-candidate cleanup.
 NetworkInfo reports a one-second unit for SDK epoch calculations.
 
-## Object access during a catalog outage
+## Object reads and policy changes
 
-The default `control_plane.object_grace_period` is 60 seconds. Set it to
-`0s` to require a quorum for current container and eACL lookups. Restart
-the node to change this setting. NetworkInfo reports the epoch and map
-version applied locally. Catalog mutations always require quorum.
+The node uses the same default cache lifetimes as the upstream node.
+These settings are local to each storage node. Restart the node after changes.
 
-With `0s`, concurrent lookups on a node can share a quorum check. The node
-groups requests before sending the check. Later requests need a new one.
-A cached container or eACL still requires quorum confirmation of the
-network identity and the exact catalog revision. Upload quota checks
-use the separate refresh rule described below.
+| `control_plane` setting | Default | Effect |
+|---|---|---|
+| `cache_ttl` | `15s` | Reuse a confirmed container and eACL revision for object requests. |
+| `quota_ttl` | `10m` | Reuse confirmed quota data for the same container and owner. |
+| `object_grace_period` | `60s` | Bound both caches and permit follower reads during a quorum outage. |
 
-With a positive grace period a node can serve objects using a reachable etcd
-member's locally applied state after a transient quorum read failure.
-The catalog identity must match. The member must have applied at least
-the revision already observed by this node. Only a successful quorum read
-refreshes the window. An isolated node cannot extend it by continuing to
-read its local member. An absent container on a follower cannot authorize
-garbage collection. If accounting is unavailable, uploads can continue subject to the usual access checks.
+A newer catalog revision invalidates both caches as soon as the node sees it.
+The node checks the catalog at least once a second during normal epoch polling.
+Confirmation of an unchanged revision renews its lifetime. Catalog mutations
+still require quorum. NetworkInfo reports the locally applied epoch and map.
 
-**Policy changes can take up to the grace period to reach an isolated
-node.** This includes revocation, container deletion, ownership changes
-and newly imposed quotas. Previously permitted reads, uploads and object
-deletes might still succeed during that time. Use `0s` to require fresh
-authorization when a new request starts. The setting does not help when
-all etcd endpoints are unreachable or placement cannot be satisfied.
+**A change on another node can take time to reach this node.** A previously
+allowed object operation may succeed after a policy change, or a new quota
+may take effect late. For fresh authorization on each new request, set
+`object_grace_period: 0s` and omit both TTLs. This disables follower reads
+and defaults both TTLs to zero. Explicit positive TTLs enable caching even
+with follower reads disabled. Concurrent requests can share a quorum check
+when they arrive before the node sends it.
+
+With a positive grace period, cached reads are bounded by the shorter of
+their TTL and the grace period. After a transient quorum failure a reachable
+follower can supply metadata for the rest of the grace period. Its catalog
+identity must match and its revision must be at least the last one observed
+by the node. Only a successful quorum read refreshes the window. A cached
+absence or a follower response alone cannot authorize garbage collection.
 
 ## Remove a node
 
@@ -127,14 +130,12 @@ disables that particular limit. Deleting a container removes its quota.
 Each participating storage node publishes a usage report every five seconds
 with a 20-second etcd lease. An empty report explicitly records zero usage.
 
-With `object_grace_period: 0s`, each PUT checks its access policy against
-quorum before checking quotas. The node can reuse the container and owner
-allowances at that catalog revision for up to five seconds after quorum
-confirmation. It checks each chunk against the remaining physical bytes
-locally. An observed revision change invalidates the snapshot immediately.
-Concurrent requests at the same revision can share a refresh. A limit
-change can take up to five seconds to reach an upload already in progress.
-Positive grace periods retain the existing follower behavior.
+The node checks each chunk against the remaining physical bytes locally.
+A newer observed revision invalidates cached limits and usage together.
+With the defaults, the 60-second grace period bounds quota reuse during
+an outage. In strict mode a new PUT confirms its access policy against
+quorum first. An upload in progress can share a quota refresh for up to
+one five-second reporting interval at the same revision.
 
 Quota checks do not reserve capacity. Reports lag writes, so concurrent
 uploads can temporarily exceed a hard limit.

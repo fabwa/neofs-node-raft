@@ -104,7 +104,9 @@ func TestCatalogIdentityChanged(t *testing.T) {
 	_, err = s.kv.Put(ctx, s.prefix+identityKey, "another-network")
 	require.NoError(t, err)
 
-	_, err = s.Objects(time.Minute).Get(id)
+	objects := s.Objects(time.Minute)
+	objects.CacheTTL = time.Minute
+	_, err = objects.Get(id)
 	require.ErrorIs(t, err, errNetworkChanged)
 	_, err = s.Get(id)
 	require.ErrorIs(t, err, errNetworkChanged)

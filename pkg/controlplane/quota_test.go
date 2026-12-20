@@ -226,3 +226,41 @@ func TestUploadQuotas(t *testing.T) {
 	_, _, err = uploads.AvailableQuotasLeft(id, owner.ID)
 	require.ErrorContains(t, err, "invalid quota")
 }
+
+func TestUploadQuotaCache(t *testing.T) {
+	ctx := t.Context()
+	s := catalogStore(t)
+	id, owner := cidtest.ID(), usertest.ID()
+	node := netmaptest.NodeInfo()
+	require.NoError(t, s.AddPeer(node))
+	_, err := s.Tick(ctx, time.Now().Add(2*time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, s.PublishUsage(ctx, node.PublicKey(), []ContainerUsage{{ID: id, Bytes: 7}}))
+
+	quotas := UploadQuotas{Source: s.Objects(time.Minute)}
+	quotas.Source.CacheTTL = 10 * time.Minute
+	check := func(want uint64) {
+		t.Helper()
+		_, left, err := quotas.AvailableQuotasLeft(id, owner)
+		require.NoError(t, err)
+		require.Equal(t, want, left)
+	}
+	check(math.MaxUint64)
+	key := s.prefix + "quotas/containers/" + id.String()
+	_, err = s.kv.Put(ctx, key, `{"soft":0,"hard":100}`)
+	require.NoError(t, err)
+	check(math.MaxUint64)
+
+	// An observed update invalidates even a cached unlimited allowance.
+	_, err = s.Epoch()
+	require.NoError(t, err)
+	check(93)
+
+	_, err = s.kv.Put(ctx, key, `{"soft":0,"hard":50}`)
+	require.NoError(t, err)
+	// The outage bound takes precedence over a longer quota TTL.
+	s.floor.mu.Lock()
+	s.floor.confirmed = time.Now().Add(-quotas.Source.grace)
+	s.floor.mu.Unlock()
+	check(43)
+}

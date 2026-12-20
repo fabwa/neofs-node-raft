@@ -26,6 +26,12 @@ func TestControlPlane(t *testing.T) {
 	require.Equal(t, 10*time.Second, p.EpochDuration)
 	require.Equal(t, 30*time.Second, p.ObjectGracePeriod)
 	require.NoError(t, p.Validate())
+	p.CacheTTL = -time.Second
+	require.Error(t, p.Validate())
+	p.CacheTTL = 0
+	p.QuotaCacheTTL = -time.Second
+	require.Error(t, p.Validate())
+	p.QuotaCacheTTL = 0
 	p.ObjectGracePeriod = -time.Second
 	require.Error(t, p.Validate())
 	p.ObjectGracePeriod = 0

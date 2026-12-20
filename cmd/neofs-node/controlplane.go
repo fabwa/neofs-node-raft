@@ -68,6 +68,9 @@ func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 	ns := newNetworkState(c.log, uint64(settings.Magic))
 	ns.updateEpochDuration(uint64(settings.EpochDuration / time.Second))
 	objects := plane.Objects(settings.ObjectGracePeriod)
+	// Match upstream policy caching for comparable object reads. Checking
+	// quorum on every request would pick up remote ACL changes sooner.
+	objects.CacheTTL = settings.CacheTTL
 	return basics{
 		plane:        plane,
 		key:          key,
