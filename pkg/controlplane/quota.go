@@ -11,11 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	etcd "go.etcd.io/etcd/client/v3"
+	"golang.org/x/sync/singleflight"
 )
 
 type quota struct {
@@ -44,6 +46,51 @@ func remainingQuota(limit, taken uint64) uint64 {
 	return limit - min(limit, taken)
 }
 
+// UploadQuotas shares quota lookups between PUTs on one storage node.
+// The validator still compares every chunk's physical cost with both limits.
+type UploadQuotas struct {
+	Source  ObjectSource
+	refresh singleflight.Group
+}
+
+// AvailableQuotasLeft reuses a quorum result for at most one usage interval.
+// Every new PUT checks its policy first, advancing the revision floor. A
+// running stream also picks up changes when another request observes them.
+func (q *UploadQuotas) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
+	if q.Source.grace > 0 {
+		// Keep the follower path and its accounting checks separate.
+		return q.Source.AvailableQuotasLeft(id, owner)
+	}
+
+	s := q.Source.store
+	keys := s.quotaKeys(id, owner)
+	key := objectReadKey(keys)
+	s.floor.mu.Lock()
+	revision, confirmed := s.floor.revision, s.floor.confirmed
+	s.floor.mu.Unlock()
+	if cached, ok := s.objectReads.cache.Get(key); ok && cached.Header.Revision == revision && time.Since(confirmed) < UsageReportInterval {
+		ctx, cancel := s.request()
+		defer cancel()
+		return s.quotaBalance(ctx, id, owner, cached, false)
+	}
+
+	// A reader that has observed a newer revision must never join an older
+	// refresh, even when the container and owner are the same.
+	result, err, _ := q.refresh.Do(key+"\x00"+strconv.FormatInt(revision, 10), func() (any, error) {
+		soft, hard, err := q.Source.AvailableQuotasLeft(id, owner)
+		return quota{Soft: soft, Hard: hard}, err
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	left := result.(quota)
+	return left.Soft, left.Hard, nil
+}
+
+func (s *Store) quotaKeys(id cid.ID, owner user.ID) []string {
+	return []string{s.prefix + clockKey, s.prefix + "quotas/containers/" + id.String(), s.prefix + "quotas/users/" + owner.String()}
+}
+
 // AvailableQuotasLeft returns remaining physical bytes, including replicas.
 // Leased usage reports require quorum. If accounting is unavailable the upload
 // validator logs the error and proceeds.
@@ -51,10 +98,14 @@ func (o ObjectSource) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uin
 	s := o.store
 	ctx, cancel := s.request()
 	defer cancel()
-	res, local, err := o.read(ctx, s.prefix+clockKey, s.prefix+"quotas/containers/"+id.String(), s.prefix+"quotas/users/"+owner.String())
+	res, local, err := o.read(ctx, s.quotaKeys(id, owner)...)
 	if err != nil {
 		return 0, 0, err
 	}
+	return s.quotaBalance(ctx, id, owner, res, local)
+}
+
+func (s *Store) quotaBalance(ctx context.Context, id cid.ID, owner user.ID, res *etcd.TxnResponse, local bool) (uint64, uint64, error) {
 	clock, err := decodeClock(res)
 	if err != nil {
 		return 0, 0, err
@@ -83,7 +134,6 @@ func (o ObjectSource) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uin
 
 // Only reuse a snapshot while the etcd revision matches exactly. In particular,
 // a lease expiry, owner-index deletion or report replacement invalidates it.
-// Quota limits themselves are always fetched by the request.
 type quotaUsageCache struct {
 	mu         sync.Mutex
 	revision   int64

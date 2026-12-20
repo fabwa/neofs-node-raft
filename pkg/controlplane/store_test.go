@@ -11,6 +11,7 @@ import (
 	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
+	usertest "github.com/nspcc-dev/neofs-sdk-go/user/test"
 	"github.com/stretchr/testify/require"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	etcd "go.etcd.io/etcd/client/v3"
@@ -244,4 +245,56 @@ func TestObjectRevisionAfterDispatch(t *testing.T) {
 	check(<-second, 2)
 	check(<-third, 2)
 	require.EqualValues(t, 2, calls.Load())
+}
+
+// A new PUT must not join a quota read from before its policy check.
+func TestUploadQuotasDuringRefresh(t *testing.T) {
+	s := catalogStore(t)
+	ctx := t.Context()
+	owner := usertest.User()
+	c := catalogContainer(t, owner.ID)
+	id, err := s.Put(ctx, c, owner.PublicKeyBytes, catalogSign(t, owner, c.Marshal()), nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	hold := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, next grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		err := next(ctx, method, req, reply, cc, opts...)
+		if _, ok := req.(*pb.TxnRequest); ok && first.CompareAndSwap(false, true) {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return err
+	}
+	client, err := etcd.New(etcd.Config{Endpoints: s.kv.Endpoints(), DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(hold)}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	s.kv = client
+	quotas := UploadQuotas{Source: s.Objects(0)}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := quotas.AvailableQuotasLeft(id, owner.ID)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("quota read returned early: %v", err)
+	}
+
+	_, err = s.kv.Put(ctx, s.prefix+"quotas/users/"+owner.ID.String(), "broken")
+	require.NoError(t, err)
+	_, _, err = quotas.Source.GetPolicy(id)
+	require.NoError(t, err)
+	_, _, err = quotas.AvailableQuotasLeft(id, owner.ID)
+	close(release)
+	require.NoError(t, <-done)
+	require.ErrorContains(t, err, "invalid quota")
+	// The first read completed last. Its older cached result is unusable.
+	_, _, err = quotas.AvailableQuotasLeft(id, owner.ID)
+	require.ErrorContains(t, err, "invalid quota")
 }

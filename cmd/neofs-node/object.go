@@ -16,6 +16,7 @@ import (
 	lru "github.com/hashicorp/golang-lru/v2"
 	iec "github.com/nspcc-dev/neofs-node/internal/ec"
 	isessions "github.com/nspcc-dev/neofs-node/internal/sessions"
+	"github.com/nspcc-dev/neofs-node/pkg/controlplane"
 	clientcore "github.com/nspcc-dev/neofs-node/pkg/core/client"
 	containercore "github.com/nspcc-dev/neofs-node/pkg/core/container"
 	netmapcore "github.com/nspcc-dev/neofs-node/pkg/core/netmap"
@@ -261,7 +262,7 @@ func initObjectService(c *cfg) {
 	var validator putsvc.Option
 	if c.plane != nil {
 		auth = c.plane
-		quotaLimiter = c.plane.Objects(c.appCfg.ControlPlane.ObjectGracePeriod)
+		quotaLimiter = &controlplane.UploadQuotas{Source: c.plane.Objects(c.appCfg.ControlPlane.ObjectGracePeriod)}
 		validator = putsvc.WithFormatValidatorChain(auth)
 	} else {
 		quotaLimiter = initQuotas(c.cCli, c.cfgObject.quotasTTL)

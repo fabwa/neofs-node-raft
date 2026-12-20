@@ -76,9 +76,9 @@ version applied locally. Catalog mutations always require quorum.
 
 With `0s`, concurrent lookups on a node can share a quorum check. The node
 groups requests before sending the check. Later requests need a new one.
-Cached container, eACL and quota records can be reused only when the
-network identity and the exact catalog revision still match. A write or
-lease expiry changes that revision. A cache hit cannot replace quorum.
+A cached container or eACL still requires quorum confirmation of the
+network identity and the exact catalog revision. Upload quota checks
+use the separate refresh rule described below.
 
 With a positive grace period a node can serve objects using a reachable etcd
 member's locally applied state after a transient quorum read failure.
@@ -91,9 +91,9 @@ garbage collection. If accounting is unavailable, uploads can continue subject t
 **Policy changes can take up to the grace period to reach an isolated
 node.** This includes revocation, container deletion, ownership changes
 and newly imposed quotas. Previously permitted reads, uploads and object
-deletes might still succeed during that time. Set the grace period to `0s` if immediate
-revocation is required. The setting does not help when all etcd endpoints
-are unreachable or when placement cannot be satisfied.
+deletes might still succeed during that time. Use `0s` to require fresh
+authorization when a new request starts. The setting does not help when
+all etcd endpoints are unreachable or placement cannot be satisfied.
 
 ## Remove a node
 
@@ -126,7 +126,18 @@ disables that particular limit. Deleting a container removes its quota.
 
 Each participating storage node publishes a usage report every five seconds
 with a 20-second etcd lease. An empty report explicitly records zero usage.
-Reports lag writes, so concurrent uploads can temporarily exceed a hard limit.
+
+With `object_grace_period: 0s`, each PUT checks its access policy against
+quorum before checking quotas. The node can reuse the container and owner
+allowances at that catalog revision for up to five seconds after quorum
+confirmation. It checks each chunk against the remaining physical bytes
+locally. An observed revision change invalidates the snapshot immediately.
+Concurrent requests at the same revision can share a refresh. A limit
+change can take up to five seconds to reach an upload already in progress.
+Positive grace periods retain the existing follower behavior.
+
+Quota checks do not reserve capacity. Reports lag writes, so concurrent
+uploads can temporarily exceed a hard limit.
 If accounting is unavailable, the node logs a warning and continues the
 upload, as on the original backend. Missing, expired or unreadable reports
 can therefore allow overages. Enforcement resumes when complete reports

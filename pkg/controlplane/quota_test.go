@@ -168,3 +168,61 @@ func TestDeleteContainerRemovesQuota(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, r.Kvs)
 }
+
+func TestUploadQuotas(t *testing.T) {
+	ctx := t.Context()
+	s := catalogStore(t)
+	owner := usertest.User()
+	c := catalogContainer(t, owner.ID)
+	id, err := s.Put(ctx, c, owner.PublicKeyBytes, catalogSign(t, owner, c.Marshal()), nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	node := netmaptest.NodeInfo()
+	require.NoError(t, s.AddPeer(node))
+	_, err = s.Tick(ctx, time.Now().Add(2*time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, s.PublishUsage(ctx, node.PublicKey(), []ContainerUsage{{ID: id, Bytes: 30}}))
+
+	uploads := UploadQuotas{Source: s.Objects(0)}
+	check := func(soft, hard uint64) {
+		t.Helper()
+		gotSoft, gotHard, err := uploads.AvailableQuotasLeft(id, owner.ID)
+		require.NoError(t, err)
+		require.Equal(t, soft, gotSoft)
+		require.Equal(t, hard, gotHard)
+	}
+	check(math.MaxUint64, math.MaxUint64)
+
+	// An existing stream may keep its allowance until a fresh policy
+	// read observes a change. A new PUT performs that read at admission.
+	key := s.prefix + "quotas/users/" + owner.ID.String()
+	_, err = s.kv.Put(ctx, key, `{"soft":40,"hard":60}`)
+	require.NoError(t, err)
+	check(math.MaxUint64, math.MaxUint64)
+	_, _, err = uploads.Source.GetPolicy(id)
+	require.NoError(t, err)
+	check(10, 30)
+
+	// No other traffic. Expire the confirmation without sleeping.
+	_, err = s.kv.Put(ctx, s.prefix+"quotas/containers/"+id.String(), `{"soft":0,"hard":35}`)
+	require.NoError(t, err)
+	check(10, 30)
+	s.floor.mu.Lock()
+	s.floor.confirmed = time.Now().Add(-UsageReportInterval)
+	s.floor.mu.Unlock()
+	check(10, 5)
+
+	// An updated usage report must affect both limits at the next revision.
+	require.NoError(t, s.PublishUsage(ctx, node.PublicKey(), []ContainerUsage{{ID: id, Bytes: 50}}))
+	_, _, err = uploads.Source.GetPolicy(id)
+	require.NoError(t, err)
+	check(0, 0)
+
+	// The bounded follower path still attempts a fresh read.
+	_, err = s.kv.Put(ctx, key, "broken")
+	require.NoError(t, err)
+	bounded := UploadQuotas{Source: s.Objects(time.Minute)}
+	_, _, err = bounded.AvailableQuotasLeft(id, owner.ID)
+	require.ErrorContains(t, err, "invalid quota")
+	_, _, err = uploads.AvailableQuotasLeft(id, owner.ID)
+	require.ErrorContains(t, err, "invalid quota")
+}

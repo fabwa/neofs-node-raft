@@ -10,17 +10,21 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Object lookups use only point reads. Reuse a response only when a new
-// quorum read confirms the exact same catalog revision and network identity.
+// Object lookups use only point reads. Authorization always needs fresh
+// quorum confirmation. Only upload quotas may reuse a recent confirmation.
 type objectReads struct {
 	cache *lru.Cache[string, *etcd.TxnResponse]
 	next  singleflight.Group
 	mu    sync.Mutex
 }
 
+// Catalog keys here consist of fixed paths and text IDs, never NUL.
+func objectReadKey(keys []string) string {
+	return strings.Join(keys, "\x00")
+}
+
 func (s *Store) readObject(ctx context.Context, keys []string, ops []etcd.Op) (*etcd.TxnResponse, error) {
-	// Catalog keys here consist of fixed paths and text IDs, never NUL.
-	key := strings.Join(keys, "\x00")
+	key := objectReadKey(keys)
 	if cached, ok := s.objectReads.cache.Get(key); ok {
 		select {
 		case <-ctx.Done():
