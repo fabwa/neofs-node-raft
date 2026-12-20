@@ -66,19 +66,15 @@ func (s *Store) Objects(grace time.Duration) ObjectSource {
 }
 
 func (o ObjectSource) read(ctx context.Context, keys ...string) (*etcd.TxnResponse, bool, error) {
-	ops := make([]etcd.Op, len(keys))
-	for i, k := range keys {
-		ops[i] = etcd.OpGet(k)
-	}
 	if o.grace <= 0 {
-		r, err := o.store.readObject(ctx, keys, ops, o.CacheTTL)
+		r, err := o.store.readObject(ctx, keys, o.CacheTTL)
 		return r, false, err
 	}
 	// Ask a leaderless member to fail promptly instead of waiting for
 	// the entire per-request timeout on every metadata lookup.
 	const quorumReadBudget = 750 * time.Millisecond
 	call, done := context.WithTimeout(etcd.WithRequireLeader(ctx), quorumReadBudget)
-	r, err := o.store.readObject(call, keys, ops, min(o.grace, o.CacheTTL))
+	r, err := o.store.readObject(call, keys, min(o.grace, o.CacheTTL))
 	done()
 	if err == nil || ctx.Err() != nil || !transientReadError(err) {
 		return r, false, err
@@ -86,6 +82,7 @@ func (o ObjectSource) read(ctx context.Context, keys ...string) (*etcd.TxnRespon
 
 	// All ranges, including the identity comparison, share one transaction.
 	// Never use a follower response to extend the outage window.
+	ops := make([]etcd.Op, len(keys))
 	for i, k := range keys {
 		ops[i] = etcd.OpGet(k, etcd.WithSerializable())
 	}

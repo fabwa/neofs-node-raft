@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
@@ -64,8 +63,7 @@ func (q *UploadQuotas) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, ui
 	s := q.Source.store
 	keys := s.quotaKeys(id, owner)
 	key := objectReadKey(keys)
-	revision, confirmed := s.floor.snapshot()
-	if cached, ok := s.objectReads.cache.Get(key); ok && cached.Header.Revision == revision && time.Since(confirmed) < UsageReportInterval {
+	if cached, fresh := s.cachedObject(key, UsageReportInterval); fresh {
 		ctx, cancel := s.request()
 		defer cancel()
 		return s.quotaBalance(ctx, id, owner, cached, false)
@@ -73,7 +71,8 @@ func (q *UploadQuotas) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, ui
 
 	// A reader that has observed a newer revision must never join an older
 	// refresh, even when the container and owner are the same.
-	result, err, _ := q.refresh.Do(key+"\x00"+strconv.FormatInt(revision, 10), func() (any, error) {
+	revision, _ := s.floor.snapshot()
+	result, err, _ := q.refresh.Do(refreshKey(key, revision), func() (any, error) {
 		soft, hard, err := q.Source.AvailableQuotasLeft(id, owner)
 		return quota{Soft: soft, Hard: hard}, err
 	})

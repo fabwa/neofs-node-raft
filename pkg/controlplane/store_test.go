@@ -249,15 +249,8 @@ func TestObjectRevisionAfterDispatch(t *testing.T) {
 	require.EqualValues(t, 2, calls.Load())
 }
 
-// A new PUT must not join a quota read from before its policy check.
-func TestUploadQuotasDuringRefresh(t *testing.T) {
-	s := catalogStore(t)
-	ctx := t.Context()
-	owner := usertest.User()
-	c := catalogContainer(t, owner.ID)
-	id, err := s.Put(ctx, c, owner.PublicKeyBytes, catalogSign(t, owner, c.Marshal()), nil, nil, nil, nil, nil)
-	require.NoError(t, err)
-
+func holdFirstTxn(t *testing.T, s *Store) (<-chan struct{}, chan<- struct{}, *atomic.Int64) {
+	t.Helper()
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int64
 	hold := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, next grpc.UnaryInvoker, opts ...grpc.CallOption) error {
@@ -276,6 +269,61 @@ func TestUploadQuotasDuringRefresh(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	s.kv = client
+	return started, release, &calls
+}
+
+func TestObjectRefresh(t *testing.T) {
+	s := catalogStore(t)
+	ctx := t.Context()
+	keys := []string{s.containerKey(cidtest.ID())}
+	key := objectReadKey(keys)
+	const ttl = time.Minute
+	_, err := s.kv.Put(ctx, key, "first")
+	require.NoError(t, err)
+
+	started, release, calls := holdFirstTxn(t, s)
+	first := s.refreshObject(key, keys, ttl)
+	<-started
+	second := s.refreshObject(key, keys, ttl)
+
+	// A canceled waiter must leave the shared read running.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = s.readObject(canceled, keys, ttl)
+	require.ErrorIs(t, err, context.Canceled)
+
+	// The next poll observes the update while the old response is in flight.
+	_, err = s.kv.Put(ctx, key, "second")
+	require.NoError(t, err)
+	_, err = s.Tick(ctx, time.Now())
+	require.NoError(t, err)
+	current, err := s.readObject(ctx, keys, ttl)
+	close(release)
+	require.NoError(t, err)
+	require.Equal(t, "second", string(current.Responses[0].GetResponseRange().Kvs[0].Value))
+	for _, read := range []<-chan singleflight.Result{first, second} {
+		result := <-read
+		require.NoError(t, result.Err)
+		require.True(t, result.Shared)
+	}
+	require.EqualValues(t, 3, calls.Load()) // two revisions and the poll
+
+	// A late response for the old revision must never be reused.
+	current, err = s.readObject(ctx, keys, ttl)
+	require.NoError(t, err)
+	require.Equal(t, "second", string(current.Responses[0].GetResponseRange().Kvs[0].Value))
+}
+
+// A new PUT must not join a quota read from before its policy check.
+func TestUploadQuotasDuringRefresh(t *testing.T) {
+	s := catalogStore(t)
+	ctx := t.Context()
+	owner := usertest.User()
+	c := catalogContainer(t, owner.ID)
+	id, err := s.Put(ctx, c, owner.PublicKeyBytes, catalogSign(t, owner, c.Marshal()), nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+
+	started, release, calls := holdFirstTxn(t, s)
 	quotas := UploadQuotas{Source: s.Objects(0)}
 	done := make(chan error, 1)
 	go func() {
