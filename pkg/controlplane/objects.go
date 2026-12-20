@@ -23,6 +23,12 @@ type revisionFloor struct {
 	confirmed time.Time
 }
 
+func (f *revisionFloor) snapshot() (int64, time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.revision, f.confirmed
+}
+
 func (f *revisionFloor) observe(rev int64, started time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -257,10 +257,10 @@ func TestUploadQuotasDuringRefresh(t *testing.T) {
 	require.NoError(t, err)
 
 	started, release := make(chan struct{}), make(chan struct{})
-	var first atomic.Bool
+	var calls atomic.Int64
 	hold := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, next grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		err := next(ctx, method, req, reply, cc, opts...)
-		if _, ok := req.(*pb.TxnRequest); ok && first.CompareAndSwap(false, true) {
+		if _, ok := req.(*pb.TxnRequest); ok && calls.Add(1) == 1 {
 			close(started)
 			select {
 			case <-release:
@@ -294,7 +294,10 @@ func TestUploadQuotasDuringRefresh(t *testing.T) {
 	close(release)
 	require.NoError(t, <-done)
 	require.ErrorContains(t, err, "invalid quota")
-	// The first read completed last. Its older cached result is unusable.
+	// The first read completed last. The policy read already proved
+	// that result stale, so refresh it in a single transaction.
+	before := calls.Load()
 	_, _, err = quotas.AvailableQuotasLeft(id, owner.ID)
 	require.ErrorContains(t, err, "invalid quota")
+	require.EqualValues(t, 1, calls.Load()-before)
 }

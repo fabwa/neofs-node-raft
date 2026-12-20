@@ -65,9 +65,7 @@ func (q *UploadQuotas) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, ui
 	s := q.Source.store
 	keys := s.quotaKeys(id, owner)
 	key := objectReadKey(keys)
-	s.floor.mu.Lock()
-	revision, confirmed := s.floor.revision, s.floor.confirmed
-	s.floor.mu.Unlock()
+	revision, confirmed := s.floor.snapshot()
 	if cached, ok := s.objectReads.cache.Get(key); ok && cached.Header.Revision == revision && time.Since(confirmed) < UsageReportInterval {
 		ctx, cancel := s.request()
 		defer cancel()

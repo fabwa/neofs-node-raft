@@ -25,7 +25,9 @@ func objectReadKey(keys []string) string {
 
 func (s *Store) readObject(ctx context.Context, keys []string, ops []etcd.Op) (*etcd.TxnResponse, error) {
 	key := objectReadKey(keys)
-	if cached, ok := s.objectReads.cache.Get(key); ok {
+	// A newer observed revision rules out reuse without a quorum check.
+	revision, _ := s.floor.snapshot()
+	if cached, ok := s.objectReads.cache.Get(key); ok && cached.Header.Revision == revision {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
