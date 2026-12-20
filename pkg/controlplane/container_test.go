@@ -256,13 +256,18 @@ func TestCatalogEACLReplay(t *testing.T) {
 }
 
 func TestObjectRequestPolicy(t *testing.T) {
+	t.Run("strict", func(t *testing.T) { testObjectRequestPolicy(t, 0) })
+	t.Run("bounded", func(t *testing.T) { testObjectRequestPolicy(t, time.Minute) })
+}
+
+func testObjectRequestPolicy(t *testing.T, grace time.Duration) {
 	s := catalogStore(t)
 	owner := usertest.User()
 	c := catalogContainer(t, owner.ID)
 	id, err := s.Put(t.Context(), c, owner.PublicKeyBytes, catalogSign(t, owner, c.Marshal()), nil, nil, nil, nil, nil)
 	require.NoError(t, err)
 
-	src := s.Objects(time.Minute)
+	src := s.Objects(grace)
 	first := containercore.WithPolicySource(t.Context(), src)
 	descriptor, err := containercore.Get(first, src, id)
 	require.NoError(t, err)
@@ -281,6 +286,14 @@ func TestObjectRequestPolicy(t *testing.T) {
 	descriptor, err = containercore.Get(second, src, id)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, descriptor.Revision())
+
+	// Callers own the returned bytes. A mutation must not affect the next RPC.
+	_, encoded, err := src.GetPolicy(id)
+	require.NoError(t, err)
+	clear(encoded)
+	_, encoded, err = src.GetPolicy(id)
+	require.NoError(t, err)
+	require.Equal(t, table.Marshal(), encoded)
 
 	other := cid.NewFromMarshalledContainer([]byte("other"))
 	_, err = containercore.Get(second, src, other)

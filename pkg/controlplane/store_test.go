@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	etcd "go.etcd.io/etcd/client/v3"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -192,4 +194,50 @@ func TestWalkContainerIDs(t *testing.T) {
 	page, err := s.kv.Get(ctx, prefix, etcd.WithPrefix(), etcd.WithRev(revision))
 	require.NoError(t, err)
 	require.Len(t, page.Kvs, len(ids))
+}
+
+// A read that arrives after dispatch must not join a response still in
+// transit. Hold the first quorum response while the catalog advances.
+func TestObjectRevisionAfterDispatch(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int64
+	intercept := func(ctx context.Context, method string, req, reply any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+		rev := calls.Add(1)
+		r := reply.(*pb.TxnResponse)
+		r.Succeeded = true
+		r.Header = &pb.ResponseHeader{Revision: rev}
+		if rev == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	kv, err := etcd.New(etcd.Config{
+		Endpoints:   []string{"http://127.0.0.1:1"},
+		DialOptions: []grpc.DialOption{grpc.WithChainUnaryInterceptor(intercept)},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = kv.Close() })
+	s := &Store{ctx: t.Context(), kv: kv}
+	first := s.objectRevision()
+	<-started
+	second := s.objectRevision()
+	third := s.objectRevision()
+	close(release)
+
+	// The two later readers share one new quorum read.
+	check := func(result singleflight.Result, want int64) {
+		t.Helper()
+		require.NoError(t, result.Err)
+		require.Equal(t, want, result.Val)
+	}
+	check(<-first, 1)
+	check(<-second, 2)
+	check(<-third, 2)
+	require.EqualValues(t, 2, calls.Load())
 }

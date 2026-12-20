@@ -74,7 +74,13 @@ The default `control_plane.object_grace_period` is 60 seconds. Set it to
 the node to change this setting. NetworkInfo reports the epoch and map
 version applied locally. Catalog mutations always require quorum.
 
-During that window a node can serve objects using a reachable etcd
+With `0s`, concurrent lookups on a node can share a quorum check. The node
+groups requests before sending the check. Later requests need a new one.
+Cached container, eACL and quota records can be reused only when the
+network identity and the exact catalog revision still match. A write or
+lease expiry changes that revision. A cache hit cannot replace quorum.
+
+With a positive grace period a node can serve objects using a reachable etcd
 member's locally applied state after a transient quorum read failure.
 The catalog identity must match. The member must have applied at least
 the revision already observed by this node. Only a successful quorum read

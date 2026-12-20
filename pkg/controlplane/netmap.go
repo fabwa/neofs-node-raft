@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/nspcc-dev/neofs-sdk-go/netmap"
 	protoencoding "github.com/nspcc-dev/neofs-sdk-go/proto/encoding"
 	protonetmap "github.com/nspcc-dev/neofs-sdk-go/proto/netmap"
@@ -76,6 +77,12 @@ func (s *Store) initNetwork(ctx context.Context) error {
 		Next:            time.Now().UTC().Add(s.settings.Duration),
 	}
 	data, err := json.Marshal(clock)
+	if err != nil {
+		return err
+	}
+	// Match the node's container cache capacity.
+	const objectCacheSize = 100
+	s.objectReads.cache, err = lru.New[string, *clientv3.TxnResponse](objectCacheSize)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -60,7 +61,7 @@ func (o ObjectSource) read(ctx context.Context, keys ...string) (*etcd.TxnRespon
 		ops[i] = etcd.OpGet(k)
 	}
 	if o.grace <= 0 {
-		r, err := o.store.read(ctx, ops...)
+		r, err := o.store.readObject(ctx, keys, ops)
 		return r, false, err
 	}
 	// Ask a leaderless member to fail promptly instead of waiting for
@@ -118,7 +119,7 @@ func (o ObjectSource) GetPolicy(id cid.ID) (container.Container, []byte, error) 
 		return container.Container{}, nil, err
 	}
 	if records := response.Responses[1].GetResponseRange().Kvs; len(records) != 0 {
-		return descriptor, records[0].Value, nil
+		return descriptor, bytes.Clone(records[0].Value), nil
 	}
 	return descriptor, nil, nil
 }

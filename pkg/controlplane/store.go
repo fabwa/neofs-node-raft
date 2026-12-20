@@ -23,13 +23,14 @@ const (
 
 // Store scopes all network state to one etcd namespace. The caller owns the client.
 type Store struct {
-	quotaUsage quotaUsageCache
-	floor      revisionFloor
-	ctx        context.Context
-	kv         *clientv3.Client
-	prefix     string
-	id         string
-	settings   NetworkSettings
+	objectReads objectReads
+	quotaUsage  quotaUsageCache
+	floor       revisionFloor
+	ctx         context.Context
+	kv          *clientv3.Client
+	prefix      string
+	id          string
+	settings    NetworkSettings
 }
 
 func (s *Store) request() (context.Context, context.CancelFunc) {
