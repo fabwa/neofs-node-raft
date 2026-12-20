@@ -98,11 +98,33 @@ func (o ObjectSource) Get(id cid.ID) (container.Container, error) {
 
 // Mutations use a zero-grace view to authorize against a committed revision.
 func (o ObjectSource) loadContainer(ctx context.Context, id cid.ID) (container.Container, int64, error) {
-	var descriptor container.Container
 	response, local, err := o.read(ctx, o.store.containerKey(id))
 	if err != nil {
-		return descriptor, 0, err
+		return container.Container{}, 0, err
 	}
+	return decodeContainer(response, local)
+}
+
+// GetPolicy reads both parts of the container access policy in one transaction.
+func (o ObjectSource) GetPolicy(id cid.ID) (container.Container, []byte, error) {
+	ctx, cancel := o.store.request()
+	defer cancel()
+	response, local, err := o.read(ctx, o.store.containerKey(id), o.store.tableKey(id))
+	if err != nil {
+		return container.Container{}, nil, err
+	}
+	descriptor, _, err := decodeContainer(response, local)
+	if err != nil {
+		return container.Container{}, nil, err
+	}
+	if records := response.Responses[1].GetResponseRange().Kvs; len(records) != 0 {
+		return descriptor, records[0].Value, nil
+	}
+	return descriptor, nil, nil
+}
+
+func decodeContainer(response *etcd.TxnResponse, local bool) (container.Container, int64, error) {
+	var descriptor container.Container
 	records := response.Responses[0].GetResponseRange().Kvs
 	if len(records) == 0 {
 		if local {
@@ -110,7 +132,7 @@ func (o ObjectSource) loadContainer(ctx context.Context, id cid.ID) (container.C
 		}
 		return descriptor, 0, apistatus.ErrContainerNotFound
 	}
-	err = descriptor.Unmarshal(records[0].Value)
+	err := descriptor.Unmarshal(records[0].Value)
 	return descriptor, records[0].ModRevision, err
 }
 

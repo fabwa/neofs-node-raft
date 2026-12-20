@@ -240,6 +240,7 @@ const (
 // The server enforces access control, verifies requests, and handles data storage
 // and retrieval operations.
 type Server struct {
+	policies    containercore.PolicySource
 	handlers    Handlers
 	fsChain     FSChain
 	storage     Storage
@@ -275,6 +276,12 @@ func New(hs Handlers, fsChain FSChain, st Storage, metaSvc *metasvc.Meta, signer
 		chainTime:   chainTime,
 		log:         log,
 	}
+}
+
+// SetPolicySource enables a single consistent read for container revision,
+// authorization and validation within an object request. Call before serving.
+func (s *Server) SetPolicySource(src containercore.PolicySource) {
+	s.policies = src
 }
 
 func (s *Server) pushOpExecResult(op stat.Method, err error, startedAt time.Time) {
@@ -486,7 +493,7 @@ func (x *putStream) close() (*protoobject.PutResponse, error) {
 }
 
 func (s *Server) Put(gStream protoobject.ObjectService_PutServer) error {
-	ctx := gStream.Context()
+	ctx := containercore.WithPolicySource(gStream.Context(), s.policies)
 	t := time.Now()
 	magicNumber := s.fsChain.ChainMagicNumber()
 	stream, err := s.handlers.Put(ctx)
@@ -628,7 +635,7 @@ func (s *Server) Put(gStream protoobject.ObjectService_PutServer) error {
 			}
 		}
 
-		err = s.checkContainerRevision(initPart.GetContainerRevision(), cnrID)
+		err = s.checkContainerRevision(ctx, initPart.GetContainerRevision(), cnrID)
 		if err != nil {
 			return s.sendStatusPutResponse(gStream, err, reqFirst)
 		}
@@ -739,7 +746,8 @@ func (s *Server) Delete(ctx context.Context, req *protoobject.DeleteRequest) (*p
 		return s.makeStatusDeleteResponse(err, req), nil
 	}
 
-	err = s.checkContainerRevision(body.GetContainerRevision(), cnrID)
+	ctx = containercore.WithPolicySource(ctx, s.policies)
+	err = s.checkContainerRevision(ctx, body.GetContainerRevision(), cnrID)
 	if err != nil {
 		return s.makeStatusDeleteResponse(err, req), nil
 	}
@@ -1940,6 +1948,10 @@ func (s *Server) replicate(ctx context.Context, objMsg *protoobject.Object, sig 
 		return nil, newBadRequestStatus(fmt.Sprintf("invalid object field: %v", err)), nil
 	}
 
+	// An EC part and its parent are validated against the same container.
+	if obj.HasParent() {
+		ctx = containercore.WithPolicySource(ctx, s.policies)
+	}
 	err = s.storage.VerifyObjectHeader(ctx, *obj)
 	if err != nil {
 		return nil, newInternalServerErrorStatus(fmt.Sprintf("%s: %v", verifyObjectFailMessage, err)), nil
@@ -2107,7 +2119,8 @@ func (s *Server) SearchV2Buffered(ctx context.Context, req *protoobject.SearchV2
 		return s.signSearchResponse(nil, err, req)
 	}
 
-	err = s.checkContainerRevision(body.GetContainerRevision(), cnrID)
+	ctx = containercore.WithPolicySource(ctx, s.policies)
+	err = s.checkContainerRevision(ctx, body.GetContainerRevision(), cnrID)
 	if err != nil {
 		return s.signSearchResponse(nil, err, req)
 	}
@@ -2245,7 +2258,7 @@ func (s *Server) ProcessSearch(ctx context.Context, req *protoobject.SearchV2Req
 		return nil, nil, newBadRequestError(err.Error())
 	}
 
-	cnr, err := s.fsChain.Get(cID)
+	cnr, err := containercore.Get(ctx, s.fsChain, cID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetching container: %w", err)
 	}

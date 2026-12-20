@@ -145,7 +145,7 @@ func (c *Checker) CheckEACL(ctx context.Context, msg any, cnr cid.ID, obj oid.ID
 	bearerTok := reqInfo.Bearer
 	if bearerTok == nil {
 		var err error
-		table, err = c.eaclSrc.GetEACL(cnr)
+		table, err = containercore.GetEACL(ctx, c.eaclSrc, cnr)
 		if err != nil {
 			if errors.Is(err, apistatus.ErrEACLNotFound) {
 				return nil

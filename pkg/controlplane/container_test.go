@@ -254,3 +254,44 @@ func TestCatalogEACLReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3, stored.Revision())
 }
+
+func TestObjectRequestPolicy(t *testing.T) {
+	s := catalogStore(t)
+	owner := usertest.User()
+	c := catalogContainer(t, owner.ID)
+	id, err := s.Put(t.Context(), c, owner.PublicKeyBytes, catalogSign(t, owner, c.Marshal()), nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+
+	src := s.Objects(time.Minute)
+	first := containercore.WithPolicySource(t.Context(), src)
+	descriptor, err := containercore.Get(first, src, id)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, descriptor.Revision())
+
+	table := eacl.NewTableForContainer(id, nil)
+	require.NoError(t, s.PutEACL(t.Context(), table, owner.PublicKeyBytes, catalogSign(t, owner, table.Marshal()), nil, nil))
+
+	// The revision check and the subsequent ACL check must agree.
+	_, err = containercore.GetEACL(first, src, id)
+	require.ErrorIs(t, err, apistatus.ErrEACLNotFound)
+	second := containercore.WithPolicySource(t.Context(), src)
+	read, err := containercore.GetEACL(second, src, id)
+	require.NoError(t, err)
+	require.Equal(t, table.Marshal(), read.Marshal())
+	descriptor, err = containercore.Get(second, src, id)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, descriptor.Revision())
+
+	other := cid.NewFromMarshalledContainer([]byte("other"))
+	_, err = containercore.Get(second, src, other)
+	require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
+	_, err = containercore.GetEACL(second, s, other)
+	require.ErrorIs(t, err, apistatus.ErrEACLNotFound)
+
+	require.NoError(t, s.Delete(t.Context(), id, owner.PublicKeyBytes, catalogSign(t, owner, id[:]), nil, nil))
+	third := containercore.WithPolicySource(t.Context(), src)
+	_, err = containercore.Get(third, src, id)
+	require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
+	_, err = containercore.GetEACL(third, src, id)
+	require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
+}

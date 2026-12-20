@@ -8,6 +8,7 @@ import (
 
 	igrpc "github.com/nspcc-dev/neofs-node/internal/grpc"
 	clientcore "github.com/nspcc-dev/neofs-node/pkg/core/client"
+	containercore "github.com/nspcc-dev/neofs-node/pkg/core/container"
 	"github.com/nspcc-dev/neofs-node/pkg/services/object/common"
 	getsvc "github.com/nspcc-dev/neofs-node/pkg/services/object/get"
 	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
@@ -213,12 +214,12 @@ type requestMetadata struct {
 	ttl                   uint32
 }
 
-func (s *Server) checkContainerRevision(clientCnrRev uint64, cID cid.ID) error {
+func (s *Server) checkContainerRevision(ctx context.Context, clientCnrRev uint64, cID cid.ID) error {
 	if clientCnrRev == 0 {
 		// this field is optional, consider zero revision as a missing one
 		return nil
 	}
-	cnr, err := s.fsChain.Get(cID)
+	cnr, err := containercore.Get(ctx, s.fsChain, cID)
 	if err != nil {
 		return fmt.Errorf("fetching container from FS chain: %w", err)
 	}

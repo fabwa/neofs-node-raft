@@ -385,6 +385,9 @@ func initObjectService(c *cfg) {
 		keys:    keyStorage,
 	}
 	server := objectService.New(objSvc, fsChain, storage, c.metaService, c.key.PrivateKey, c.metricsCollector, aclChecker, aclSvc, coreConstructor, &c.chainTime, c.log)
+	if policies, ok := c.cnrSrc.(containercore.PolicySource); ok {
+		server.SetPolicySource(policies)
+	}
 	os.server = server
 
 	svcDesc := protoobject.ObjectService_ServiceDesc

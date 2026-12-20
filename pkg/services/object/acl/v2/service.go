@@ -547,7 +547,7 @@ func (b Service) findRequestInfo(ctx context.Context, req interface {
 		return info, fmt.Errorf("get request author: %w", err)
 	}
 
-	cnr, err := b.containers.Get(idCnr)
+	cnr, err := containercore.Get(ctx, b.containers, idCnr)
 	if err != nil {
 		return info, serverInternalError("get container", err)
 	}

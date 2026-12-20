@@ -216,7 +216,7 @@ func (v *FormatValidator) validate(ctx context.Context, obj *object.Object, unpr
 		return err
 	}
 
-	cnr, err := v.containers.Get(cnrID)
+	cnr, err := containercore.Get(ctx, v.containers, cnrID)
 	if err != nil {
 		return fmt.Errorf("read container by ID=%s: %w", cnrID, err)
 	}
