@@ -20,6 +20,7 @@ import (
 	"github.com/nspcc-dev/neofs-sdk-go/eacl"
 	usertest "github.com/nspcc-dev/neofs-sdk-go/user/test"
 	"github.com/stretchr/testify/require"
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	etcd "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 )
@@ -90,10 +91,12 @@ func TestEtcdQuorum(t *testing.T) {
 		t.Cleanup(func() { _ = cli.Close() })
 	}
 
-	status := func(m *quorumMember) (*etcd.StatusResponse, error) {
+	// Client.Status dials a separate connection. Poll the connection used
+	// by the catalog so a restarted member must also be reachable there.
+	status := func(m *quorumMember) (*pb.StatusResponse, error) {
 		call, done := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer done()
-		return m.client.Status(call, m.endpoint)
+		return pb.NewMaintenanceClient(m.client.ActiveConnection()).Status(call, &pb.StatusRequest{})
 	}
 	// Only stop a leader after every live member reports the same leader.
 	leader := func() *quorumMember {
@@ -170,6 +173,10 @@ func TestEtcdQuorum(t *testing.T) {
 	require.NoError(t, s.PutEACL(ctx, table, owner.PublicKeyBytes, catalogSign(t, owner, table.Marshal()), nil, nil))
 	_, err = minority.client.Put(ctx, s.prefix+"quotas/containers/"+after.String(), `{"soft":0,"hard":100}`)
 	require.NoError(t, err)
+	strict := s.Objects(0)
+	_, encoded, err := strict.GetPolicy(before)
+	require.NoError(t, err)
+	require.Equal(t, table.Marshal(), encoded)
 	view := s.Objects(time.Minute)
 	_, err = view.Get(before)
 	require.NoError(t, err)
@@ -180,6 +187,11 @@ func TestEtcdQuorum(t *testing.T) {
 		st, err := status(minority)
 		return err == nil && st.Leader == 0
 	}, 5*time.Second, 100*time.Millisecond)
+	// Even a warm cache needs quorum in strict mode.
+	_, _, err = strict.GetPolicy(before)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, apistatus.ErrContainerNotFound)
+
 	// A live follower may supply object metadata only within the configured
 	// window. It cannot supply reliable usage for active quotas.
 	got, err = view.Get(before)
