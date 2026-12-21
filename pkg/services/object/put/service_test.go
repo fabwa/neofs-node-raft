@@ -437,6 +437,27 @@ func Test_Slicing_REP3(t *testing.T) {
 	})
 }
 
+func TestECParentPayload(t *testing.T) {
+	rules := []iec.Rule{{DataPartNum: 3, ParityPartNum: 1}, {DataPartNum: 2, ParityPartNum: 2}}
+	target := distributedTarget{ecRules: rules}
+	var parent object.Object
+	parent.SetPayloadSize(math.MaxUint64)
+	require.ErrorContains(t, target.modifyECParentObject(&parent, bytes.NewReader(nil)), "exceeds server limit")
+
+	// The pool can supply spare capacity. A second rule must not overwrite
+	// the first rule's parity part, even for an unaligned payload.
+	payload := testutil.RandByteSlice(101)
+	target.objectPayload = make([]byte, 0, 3*len(payload))
+	parent.SetPayloadSize(uint64(len(payload)))
+	require.NoError(t, target.modifyECParentObject(&parent, bytes.NewReader(payload)))
+	for i, rule := range rules {
+		parts, sums, err := iec.Encode(rule, slices.Clip(payload))
+		require.NoError(t, err)
+		require.Equal(t, parts, target.encodedECParts[i])
+		require.Equal(t, sums, target.encodedECHashes[i])
+	}
+}
+
 func Test_Slicing_EC(t *testing.T) {
 	rules := []iec.Rule{
 		{DataPartNum: 2, ParityPartNum: 2},
@@ -2424,13 +2445,16 @@ func TestInitialPlacementECPartUsesPostPlacement(t *testing.T) {
 	pp := new(capturePostPlacementReplicator)
 	target := distributedTarget{
 		obj:                     &partObj,
+		encodedObject:           encodedObject{b: partObj.Payload()},
 		containerNodes:          mockContainerNodes{sorted: [][]netmap.NodeInfo{nodes}, ecRules: []iec.Rule{rule}},
 		ecPart:                  iec.PartInfo{RuleIndex: 0, Index: partIdx},
 		initialPolicy:           &ip,
 		postPlacementReplicator: pp,
 	}
 
-	require.NoError(t, target.saveObject(partObj, encodedObject{}))
+	require.NoError(t, target.saveObject(partObj, target.encodedObject))
+	require.Nil(t, target.encodedObject.b)
+	require.Equal(t, partObj.Payload(), pp.obj.Payload())
 	require.Equal(t, 1, pp.calls)
 	require.Equal(t, partObj.GetID(), pp.obj.GetID())
 	require.Equal(t, ecNodesForPart(nodes, partIdx, totalParts), pp.nodes)
