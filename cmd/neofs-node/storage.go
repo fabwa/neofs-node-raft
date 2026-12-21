@@ -157,7 +157,8 @@ func (c *cfg) shardOpts() []shardOptsWithID {
 				meta.WithMaxBatchDelay(shCfg.Metabase.MaxBatchDelay),
 				meta.WithSearchIterationLimit(uint64(*shCfg.Metabase.SearchIterationLimit)),
 				meta.WithBoltDBOptions(&bbolt.Options{
-					Timeout: time.Second,
+					Timeout:  time.Second,
+					PageSize: int(shCfg.Metabase.PageSize),
 				}),
 
 				meta.WithLogger(c.log),
