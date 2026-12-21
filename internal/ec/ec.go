@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/klauspost/reedsolomon"
 	islices "github.com/nspcc-dev/neofs-node/internal/slices"
@@ -60,8 +61,18 @@ func Encode(rule Rule, data []byte) ([][]byte, [][sha256.Size]byte, error) {
 	}
 
 	sums := make([][sha256.Size]byte, len(parts))
-	for i, p := range parts {
-		sums[i] = sha256.Sum256(p)
+	// Scheduling a goroutine per part costs more than hashing small parts inline.
+	const minParallelPartSize = 64 << 10
+	if len(parts[0]) < minParallelPartSize {
+		for i, p := range parts {
+			sums[i] = sha256.Sum256(p)
+		}
+	} else {
+		var wg sync.WaitGroup
+		for i, p := range parts {
+			wg.Go(func() { sums[i] = sha256.Sum256(p) })
+		}
+		wg.Wait()
 	}
 
 	return parts, sums, nil
