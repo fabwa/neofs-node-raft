@@ -16,8 +16,6 @@ import (
 
 	"github.com/nspcc-dev/neo-go/pkg/core/transaction"
 	iec "github.com/nspcc-dev/neofs-node/internal/ec"
-	igrpc "github.com/nspcc-dev/neofs-node/internal/grpc"
-	iobject "github.com/nspcc-dev/neofs-node/internal/object"
 	islices "github.com/nspcc-dev/neofs-node/internal/slices"
 	clientcore "github.com/nspcc-dev/neofs-node/pkg/core/client"
 	netmapcore "github.com/nspcc-dev/neofs-node/pkg/core/netmap"
@@ -408,7 +406,7 @@ func (t *distributedTarget) saveObject(obj object.Object, encObj encodedObject) 
 			return nil
 		}
 
-		return t.saveECPart(obj, encObj, t.ecPart.RuleIndex, t.ecPart.Index, total, nodes)
+		return t.saveECPart(nil, obj, encObj, t.ecPart.RuleIndex, t.ecPart.Index, total, nodes)
 	}
 
 	if t.sessionSigner == nil {
@@ -701,7 +699,7 @@ func (t *distributedTarget) distributeObject(obj object.Object, encObj encodedOb
 	return nil
 }
 
-func (t *distributedTarget) sendObject(obj object.Object, encObj encodedObject, node nodeDesc, nonConcurrentReplicateV2InitReq *replicateV2InitRequest) error {
+func (t *distributedTarget) sendObject(obj object.Object, encObj encodedObject, node nodeDesc, part *ecPartRequests) error {
 	if node.local {
 		if err := t.writeObjectLocally(obj, encObj); err != nil {
 			return fmt.Errorf("write object locally: %w", err)
@@ -733,22 +731,11 @@ func (t *distributedTarget) sendObject(obj object.Object, encObj encodedObject, 
 
 	var sigsRaw []byte
 	var err error
-	if encObj.hdrOff > 0 {
+	if encObj.hdrOff > 0 || (part != nil && t.localNodeInContainer && !t.localOnly) {
 		var conn clientcore.MultiAddressClient
 		conn, err = t.clientConstructor.Get(t.opCtx, node.info)
 		if err == nil {
-			if clientcore.CompareAPIVersion(conn, iobject.ReplicateV2FirstAPIVersion) >= 0 && obj.PayloadSize() > igrpc.DefaultChunkSize {
-				hdr := encObj.b[encObj.hdrOff:encObj.pldFldOff]
-				payload := encObj.b[encObj.pldOff:]
-				var mtx *sync.RWMutex
-				if nonConcurrentReplicateV2InitReq == nil {
-					mtx = &t.replicateV2InitRequestMtx
-					nonConcurrentReplicateV2InitReq = &t.replicateV2InitRequest
-				}
-				sigsRaw, err = t.replicateV2(t.opCtx, mtx, nonConcurrentReplicateV2InitReq, obj.GetID(), hdr, payload, conn)
-			} else {
-				sigsRaw, err = sendReplicationRequestToNode(t.opCtx, conn, encObj.b)
-			}
+			sigsRaw, err = t.replicate(t.opCtx, conn, &obj, encObj, part)
 			if err != nil {
 				err = fmt.Errorf("replicate object to remote node (key=%x): %w", node.info.PublicKey(), err)
 			}
@@ -803,11 +790,18 @@ func (t *distributedTarget) sendObject(obj object.Object, encObj encodedObject, 
 }
 
 func (t *distributedTarget) writeObjectLocally(obj object.Object, encObj encodedObject) error {
-	if err := putObjectLocally(t.opCtx, t.localStorage, &obj, &encObj); err != nil {
-		return err
+	if encObj.b == nil {
+		// A generated part can be placed locally without a replication request.
+		var err error
+		encObj, err = encodeObjectWithoutPayload(*obj.CutPayload(), len(obj.Payload()))
+		if err != nil {
+			return fmt.Errorf("encode local object: %w", err)
+		}
+		encObj.b = append(encObj.b, obj.Payload()...)
+		defer putPayload(encObj.b)
 	}
 
-	return nil
+	return putObjectLocally(t.opCtx, t.localStorage, &obj, &encObj)
 }
 
 func decodeSignatures(b []byte) ([]neofscrypto.Signature, error) {
