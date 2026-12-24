@@ -271,3 +271,17 @@ func TestRegistrationBeforeFirstContainer(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, m.Nodes(), 1)
 }
+
+func TestRepeatedRegistrationKeepsSchedule(t *testing.T) {
+	s := catalogStore(t)
+	ctx := t.Context()
+	node := netmaptest.NodeInfo()
+	require.NoError(t, s.AddPeer(node))
+	first, err := s.Tick(ctx, time.Now())
+	require.NoError(t, err)
+
+	require.NoError(t, s.AddPeer(node))
+	epoch, err := s.Tick(ctx, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, first, epoch)
+}

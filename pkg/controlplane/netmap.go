@@ -323,7 +323,9 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 		// Until the first container exists the contract advances the epoch
 		// on registration. Make the next tick due immediately, coalescing
 		// concurrent registrations instead of waiting an entire epoch.
-		if now := time.Now().UTC(); node != nil && now.Before(clock.Next) {
+		// Only a new candidate does this. Nodes register again on each epoch
+		// until they are in the map, which would otherwise advance epochs nonstop.
+		if now := time.Now().UTC(); node != nil && rev == 0 && now.Before(clock.Next) {
 			clock.Next = now
 			data, err := json.Marshal(clock)
 			if err != nil {
