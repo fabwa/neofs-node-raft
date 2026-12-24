@@ -81,7 +81,7 @@ func (s *Store) initNetwork(ctx context.Context) error {
 		return err
 	}
 	// Match the node's container cache capacity.
-	const objectCacheSize = 100
+	const objectCacheSize = 10_000
 	s.objectReads.cache, err = lru.New[string, *clientv3.TxnResponse](objectCacheSize)
 	if err != nil {
 		return err
