@@ -257,14 +257,14 @@ func TestRegistrationBeforeFirstContainer(t *testing.T) {
 	s := catalogStore(t)
 	ctx := t.Context()
 	require.NoError(t, s.AddPeer(netmaptest.NodeInfo()))
-	epoch, err := s.Tick(ctx, time.Now())
+	epoch, err := s.Tick(ctx, time.Now().Add(joinDelay))
 	require.NoError(t, err)
 	require.EqualValues(t, 2, epoch)
 
 	_, err = s.kv.Put(ctx, s.prefix+"containers/first", "present")
 	require.NoError(t, err)
 	require.NoError(t, s.AddPeer(netmaptest.NodeInfo()))
-	next, err := s.Tick(ctx, time.Now())
+	next, err := s.Tick(ctx, time.Now().Add(joinDelay))
 	require.NoError(t, err)
 	require.Equal(t, epoch, next)
 	m, err := s.NetMap()
@@ -272,16 +272,23 @@ func TestRegistrationBeforeFirstContainer(t *testing.T) {
 	require.Len(t, m.Nodes(), 1)
 }
 
-func TestRepeatedRegistrationKeepsSchedule(t *testing.T) {
+// Registrations on an empty network share one early epoch, and neither they nor
+// repeated ones make epochs advance as fast as they can be ticked.
+func TestRegistrationsDoNotSpinEpochs(t *testing.T) {
 	s := catalogStore(t)
 	ctx := t.Context()
 	node := netmaptest.NodeInfo()
 	require.NoError(t, s.AddPeer(node))
-	first, err := s.Tick(ctx, time.Now())
+	early, err := s.Tick(ctx, time.Now())
 	require.NoError(t, err)
+	require.EqualValues(t, 1, early)
+
+	first, err := s.Tick(ctx, time.Now().Add(joinDelay))
+	require.NoError(t, err)
+	require.EqualValues(t, 2, first)
 
 	require.NoError(t, s.AddPeer(node))
-	epoch, err := s.Tick(ctx, time.Now())
+	epoch, err := s.Tick(ctx, time.Now().Add(joinDelay))
 	require.NoError(t, err)
 	require.Equal(t, first, epoch)
 }

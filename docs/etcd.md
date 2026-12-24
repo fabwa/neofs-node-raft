@@ -54,8 +54,8 @@ threshold, maximum object size in bytes and tombstone lifetime in seconds.
 Restart to change endpoints.
 
 A joining node becomes selectable at the next epoch. On a network with no
-containers, registration makes the next tick due immediately. Concurrent
-joins can share a tick. Once a container exists, new candidates wait for
+containers, a new node makes the next tick due within five seconds. Joins
+in that window share a tick. Once a container exists, new candidates wait for
 the scheduled boundary. Any storage node may advance the shared clock.
 One etcd transaction wins. After extended downtime the clock advances one
 epoch to give survivors a chance to heartbeat.
