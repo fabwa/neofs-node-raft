@@ -25,6 +25,7 @@ const (
 type Store struct {
 	objectReads objectReads
 	quotaUsage  quotaUsageCache
+	usage       usageReports
 	floor       revisionFloor
 	ctx         context.Context
 	kv          *clientv3.Client
