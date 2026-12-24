@@ -14,6 +14,7 @@ import (
 	"time"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
+	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	etcd "go.etcd.io/etcd/client/v3"
 )
@@ -40,12 +41,19 @@ const (
 type usageReports struct {
 	mu    sync.Mutex
 	nodes map[string]usageReport
+	// Container owners never change.
+	owners map[cid.ID]user.ID
+	// Network-wide usage for postponing decisions.
+	totals *usageTotals
 }
 
 type usageReport struct {
 	lease  etcd.LeaseID
 	pages  int
 	digest [sha256.Size]byte
+	// Bytes per container as last written, and when.
+	bytes   map[cid.ID]uint64
+	written time.Time
 }
 
 // PublishUsage replaces the node's entire report, including empty reports.
@@ -56,6 +64,16 @@ type usageReport struct {
 // lease. A larger one takes a new lease, so that readers never observe a
 // partial update. Previous generations expire without manual cleanup.
 func (s *Store) PublishUsage(ctx context.Context, key []byte, usage []ContainerUsage) error {
+	return s.publishUsage(ctx, key, usage, false)
+}
+
+// ReportUsage is the periodic form of PublishUsage. It also postpones changed
+// reports while they are too small to matter for any quota, see withinBudget.
+func (s *Store) ReportUsage(ctx context.Context, key []byte, usage []ContainerUsage) error {
+	return s.publishUsage(ctx, key, usage, true)
+}
+
+func (s *Store) publishUsage(ctx context.Context, key []byte, usage []ContainerUsage, mayPostpone bool) error {
 	if len(key) == 0 {
 		return errors.New("missing reporting node")
 	}
@@ -94,7 +112,13 @@ func (s *Store) PublishUsage(ctx context.Context, key []byte, usage []ContainerU
 		}
 	}
 	base := s.prefix + "usage/" + node + "/"
-	if alive && last.digest == report.digest {
+	skip := alive && last.digest == report.digest
+	if !skip && alive && mayPostpone && time.Since(last.written) < usageMaxAge {
+		within, err := s.withinBudget(ctx, last.bytes, usage)
+		// Without complete accounting there is no budget to rely on.
+		skip = err == nil && within
+	}
+	if skip {
 		// Reading the marker writes nothing and confirms it is still ours.
 		r, err := s.get(ctx, base+"current")
 		if err != nil {
@@ -151,6 +175,11 @@ func (s *Store) PublishUsage(ctx context.Context, key []byte, usage []ContainerU
 		s.usage.nodes = make(map[string]usageReport)
 	}
 	report.lease = lease
+	report.written = time.Now()
+	report.bytes = make(map[cid.ID]uint64, len(usage))
+	for _, u := range usage {
+		report.bytes[u.ID] = u.Bytes
+	}
 	s.usage.nodes[node] = report
 	return nil
 }
