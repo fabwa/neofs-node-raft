@@ -53,14 +53,17 @@ func (s *Store) domainKey(c container.Container) string {
 func (s *Store) ResolveContainer(name string) (cid.ID, error) {
 	ctx, cancel := s.request()
 	defer cancel()
-	resp, err := s.get(ctx, s.prefix+"names/"+strings.ToLower(name))
+	// Gateways resolve every bucket they have not seen. Share the quorum
+	// check of concurrent lookups and reuse records at an unchanged revision.
+	resp, err := s.readObject(ctx, []string{s.prefix + "names/" + strings.ToLower(name)}, 0)
 	if err != nil {
 		return cid.ID{}, err
 	}
-	if len(resp.Kvs) == 0 {
+	records := resp.Responses[0].GetResponseRange().Kvs
+	if len(records) == 0 {
 		return cid.ID{}, apistatus.ErrContainerNotFound
 	}
-	return cid.DecodeString(string(resp.Kvs[0].Value))
+	return cid.DecodeString(string(records[0].Value))
 }
 
 // Get returns the latest committed container descriptor.
