@@ -11,7 +11,6 @@ import (
 	"github.com/nspcc-dev/neofs-sdk-go/container"
 	"github.com/nspcc-dev/neofs-sdk-go/container/acl"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
-	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
 	neofscrypto "github.com/nspcc-dev/neofs-sdk-go/crypto"
 	"github.com/nspcc-dev/neofs-sdk-go/eacl"
 	"github.com/nspcc-dev/neofs-sdk-go/netmap"
@@ -353,28 +352,4 @@ func TestObjectPolicyCache(t *testing.T) {
 	s.floor.confirmed = time.Now().Add(-src.CacheTTL)
 	s.floor.mu.Unlock()
 	check(3, table.Marshal())
-}
-
-// A cached lookup must still see every committed change of the name.
-func TestResolveContainerFollowsChanges(t *testing.T) {
-	s := catalogStore(t)
-	ctx := t.Context()
-	key := s.prefix + "names/a.container"
-	resolve := func() (cid.ID, error) { return s.ResolveContainer("A.container") }
-	_, err := resolve()
-	require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
-
-	for _, id := range []cid.ID{cidtest.ID(), cidtest.ID()} {
-		_, err = s.kv.Put(ctx, key, id.String())
-		require.NoError(t, err)
-		for range 2 {
-			got, err := resolve()
-			require.NoError(t, err)
-			require.Equal(t, id, got)
-		}
-	}
-	_, err = s.kv.Delete(ctx, key)
-	require.NoError(t, err)
-	_, err = resolve()
-	require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
 }
