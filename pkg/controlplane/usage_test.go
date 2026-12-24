@@ -83,3 +83,35 @@ func TestPublishUsageReusesLease(t *testing.T) {
 	require.NoError(t, s.PublishUsage(ctx, key, report(1)))
 	require.NotEqual(t, lease, check(1))
 }
+
+func TestPublishUnchangedUsage(t *testing.T) {
+	s := catalogStore(t)
+	ctx := t.Context()
+	key := []byte{1}
+	rows := []ContainerUsage{{ID: cidtest.ID(), Bytes: 1, Objects: 1}, {ID: cidtest.ID(), Bytes: 2, Objects: 1}}
+	current := s.prefix + "usage/01/current"
+	publish := func() int64 {
+		t.Helper()
+		require.NoError(t, s.PublishUsage(ctx, key, rows))
+		r, err := s.kv.Get(ctx, current)
+		require.NoError(t, err)
+		require.Len(t, r.Kvs, 1)
+		return r.Header.Revision
+	}
+
+	first := publish()
+	rows[0], rows[1] = rows[1], rows[0]
+	require.Equal(t, first, publish())
+
+	rows[0].Bytes++
+	changed := publish()
+	require.Greater(t, changed, first)
+
+	// A lost marker is restored even though the usage did not change.
+	_, err := s.kv.Delete(ctx, current)
+	require.NoError(t, err)
+	require.Greater(t, publish(), changed)
+
+	s.id = "mismatched"
+	require.ErrorIs(t, s.PublishUsage(ctx, key, rows), errNetworkChanged)
+}

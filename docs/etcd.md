@@ -127,8 +127,10 @@ The catalog stores both limits in a JSON object such as
 NeoFS text encoding. A missing record means unlimited storage. A zero value
 disables that particular limit. Deleting a container removes its quota.
 
-Each participating storage node publishes a usage report every five seconds
-with a 20-second etcd lease. An empty report explicitly records zero usage.
+Each participating storage node checks its usage every five seconds and keeps
+its report under a 20-second etcd lease. It writes the report only when usage
+changed and otherwise just renews the lease. An empty report explicitly
+records zero usage.
 
 The node checks each chunk against the remaining physical bytes locally.
 A newer observed revision invalidates cached limits and usage together.
