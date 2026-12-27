@@ -1040,6 +1040,11 @@ func (x mockMetabaseInitPut) PutCounted(hdr *object.Object) (meta.CountersDiff, 
 	return res.countersDiff, nil
 }
 
+// Exists tells that a failed put has left nothing.
+func (x mockMetabaseInitPut) Exists(oid.Address, bool) (bool, error) {
+	return false, nil
+}
+
 type mockInitPutMetrics struct {
 	unimplementedMetricsWriter
 	typeCounters      map[string]int

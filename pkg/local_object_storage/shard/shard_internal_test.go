@@ -453,6 +453,10 @@ func (unimplementedMetabase) PutCounted(*object.Object) (meta.CountersDiff, erro
 	panic("unimplemented")
 }
 
+func (unimplementedMetabase) Exists(oid.Address, bool) (bool, error) {
+	panic("unimplemented")
+}
+
 type unimplementedMetricsWriter struct{}
 
 func (unimplementedMetricsWriter) SetObjectCounter(string, uint64) {

@@ -235,6 +235,17 @@ func (s *Shard) putFunc(writeCacheFn func(writecache.Cache) error, blobStorageFn
 func (s *Shard) putToMetabaseLocked(addr oid.Address, hdr object.Object, cachedPut bool) error {
 	diff, metaErr := s.metaBaseIface.PutCounted(&hdr)
 	if metaErr != nil {
+		// A commit whose last disk sync fails is reported as failed, but its
+		// changes are visible. Without the object they would describe one which
+		// can't be read, while a repeated PUT succeeds because it "exists".
+		if stored, err := s.metaBaseIface.Exists(addr, true); err == nil && stored {
+			s.log.Warn("metabase failed to put object but has it, keep the object",
+				zap.Stringer("addr", addr), zap.Error(metaErr))
+			s.applyCountersDiff(addr.Container(), diff)
+
+			return fmt.Errorf("could not put object to metabase: %w", metaErr)
+		}
+
 		if cachedPut {
 			var err = s.writeCache.Delete(addr)
 			if err != nil && !errors.Is(err, apistatus.ErrObjectNotFound) {
