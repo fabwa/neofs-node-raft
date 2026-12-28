@@ -76,7 +76,7 @@ func (t *revisionTracker) run(s *Store) {
 // Starting over after a compaction forgets everything older.
 func (t *revisionTracker) follow(s *Store) error {
 	call, cancel := context.WithTimeout(s.ctx, requestTimeout)
-	r, err := s.get(call, s.prefix+identityKey, etcd.WithCountOnly())
+	r, err := s.read(call, etcd.OpGet(s.prefix+identityKey, etcd.WithCountOnly()))
 	cancel()
 	if err != nil {
 		return err
