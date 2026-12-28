@@ -57,11 +57,16 @@ func (s *Store) domainKey(c container.Container) string {
 // A DNS label. Names are indexed in lower case, so either case is accepted.
 var domainLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`).MatchString
 
-// validateDomain keeps the name index unambiguous. The key joins name and zone
+// validateDomain rejects malformed names in the name index. The key joins name and zone
 // with a dot, and the Console writes buckets of a non-default namespace as
 // "<bucket>.<namespace>" in the default "container" zone. So a name is one or
 // two labels and the zone exactly one: otherwise name "a" in zone "b.container"
 // would claim the entry of bucket "a" in namespace "b".
+//
+// A two-label name stays ambiguous by design: a raw gRPC client may register
+// "photos.team" and so take the name of bucket "photos" in namespace "team".
+// The node cannot tell them apart; the Console and the S3 gateway are expected
+// to refuse dots in user bucket names.
 //
 // Only new containers are checked, existing ones stay usable and removable.
 func validateDomain(c container.Container) error {

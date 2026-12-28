@@ -191,8 +191,8 @@ etcd --auto-compaction-mode=periodic --auto-compaction-retention=5m \
   last. A member does not serve requests while it defragments.
 * **Disks.** Give each member a dedicated NVMe device.
 * **Placement.** Keep the quorum inside one region, on separate failure
-  domains. Never stretch it over a WAN: strict object reads allow a quorum
-  check 750 ms before they fail.
+  domains. Never stretch it over a WAN: with a positive `object_grace_period`,
+  an object read waits only 750 ms for quorum before falling back to a follower.
 * **Alerts.** Alert when `etcd_mvcc_db_total_size_in_bytes` exceeds 60% of
   `etcd_server_quota_backend_bytes`, and when the 99th percentile of
   `etcd_disk_wal_fsync_duration_seconds` exceeds 10 ms. Also watch for leader
@@ -204,9 +204,15 @@ The whole netmap is one value, published in one transaction, so it must fit in
 the etcd request limit (`--max-request-bytes`, 1.5 MiB by default). Storage
 nodes warn when the projected transaction exceeds 60% of the limit. Above 80%
 they refuse new candidates and larger node attributes. Should a map grow that
-far anyway, epochs keep advancing under the previous map, and the change stays
-pending until nodes are removed or the limit is raised. If you change the etcd
-flag, set `control_plane.max_request_bytes` to the same value on every node.
+far anyway, epochs keep advancing, removals and state changes are still
+published, and additions and larger attributes stay pending until they fit. If
+you change the etcd flag, set `control_plane.max_request_bytes` to the same
+value on every node.
+
+Above 80%, a node which expired, for example during a long outage, counts as
+new: its registration is refused and a starting node exits with a bootstrap
+error. To recover, remove other nodes or shorten their attributes, or raise the
+etcd limit and `max_request_bytes`, then start the node again.
 
 ## Container names
 

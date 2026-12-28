@@ -344,7 +344,7 @@ func TestNetMapPreflight(t *testing.T) {
 	// Growth which only Tick sees, as after concurrent registrations or a
 	// lowered limit: the epoch advances under the old map.
 	WithMaxRequestBytes(defaultMaxRequestBytes)(s)
-	third := peer(30_000)
+	third := peer(50_000)
 	require.NoError(t, s.AddPeer(third))
 	WithMaxRequestBytes(100_000)(s)
 	epoch, err := s.Epoch()
@@ -357,14 +357,62 @@ func TestNetMapPreflight(t *testing.T) {
 	require.Equal(t, published.Version(), kept.Version())
 	require.Len(t, kept.Nodes(), 2)
 
-	// The change stays pending until the map fits again.
-	require.NoError(t, s.UpdatePeerState(third.PublicKey(), nil))
+	// A departing node leaves the map even while the newcomer has to wait.
+	require.NoError(t, s.UpdatePeerState(second.PublicKey(), nil))
 	_, err = s.Tick(ctx, time.Now().Add(6*time.Hour))
 	require.NoError(t, err)
-	kept, err = s.NetMap()
+	reduced, err := s.NetMap()
 	require.NoError(t, err)
-	require.Greater(t, kept.Version(), published.Version())
-	require.Len(t, kept.Nodes(), 2)
+	require.Equal(t, published.Version()+1, reduced.Version())
+	require.Len(t, reduced.Nodes(), 1)
+	require.Equal(t, first.PublicKey(), reduced.Nodes()[0].PublicKey())
+
+	// Nothing else to remove, so there is no new version.
+	// Heartbeats keep the survivors from expiring.
+	for _, n := range []netmap.NodeInfo{first, third} {
+		require.NoError(t, s.UpdatePeerState(n.PublicKey(), big.NewInt(int64(protonetmap.NodeInfo_ONLINE))))
+	}
+	_, err = s.Tick(ctx, time.Now().Add(8*time.Hour))
+	require.NoError(t, err)
+	same, err := s.NetMap()
+	require.NoError(t, err)
+	require.Equal(t, reduced.Version(), same.Version())
+
+	// The newcomer stays pending until the map fits.
+	for _, n := range []netmap.NodeInfo{first, third} {
+		require.NoError(t, s.UpdatePeerState(n.PublicKey(), big.NewInt(int64(protonetmap.NodeInfo_ONLINE))))
+	}
+	WithMaxRequestBytes(defaultMaxRequestBytes)(s)
+	_, err = s.Tick(ctx, time.Now().Add(10*time.Hour))
+	require.NoError(t, err)
+	full, err := s.NetMap()
+	require.NoError(t, err)
+	require.Len(t, full.Nodes(), 2)
+}
+
+// The encoded epoch grows by a byte at 128. That is not the map growing.
+func TestNetMapEpochIsNotGrowth(t *testing.T) {
+	s := newTestStore(t)
+	s.settings.CleanupThreshold = 0
+	require.NoError(t, s.initNetwork(t.Context()))
+	n := netmaptest.NodeInfo()
+	n.SetAttribute("Padding", strings.Repeat("x", 60_000))
+	require.NoError(t, s.AddPeer(n))
+	tick := func(i int) uint64 {
+		t.Helper()
+		epoch, err := s.Tick(t.Context(), time.Now().Add(time.Duration(i)*2*time.Hour))
+		require.NoError(t, err)
+		return epoch
+	}
+	for i := 1; tick(i) < 127; i++ {
+	}
+	WithMaxRequestBytes(80_000)(s) // the map is now above 80%
+	require.NoError(t, s.UpdatePeerState(n.PublicKey(), big.NewInt(int64(protonetmap.NodeInfo_MAINTENANCE))))
+	require.EqualValues(t, 128, tick(127))
+	m, err := s.NetMap()
+	require.NoError(t, err)
+	require.EqualValues(t, 2, m.Version())
+	require.True(t, m.Nodes()[0].IsMaintenance())
 }
 
 // Servers may allow requests beyond the client's own 2 MiB send limit.

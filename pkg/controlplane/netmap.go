@@ -65,6 +65,40 @@ const (
 // ErrNetMapTooLarge means the netmap cannot grow within the etcd request limit.
 var ErrNetMapTooLarge = errors.New("netmap too large for an etcd transaction")
 
+// nodesSize is the encoded size of a map's nodes. It leaves out the epoch and
+// version, which grow by a byte now and then without the map growing.
+func nodesSize(nodes []netmap.NodeInfo) int {
+	return len(snapshot(0, 0, nodes))
+}
+
+// withoutGrowth applies to the current map only those changes of the next one
+// which add nothing: departed nodes leave, states change, and entries are
+// replaced by ones no larger. New nodes and larger entries have to wait.
+func withoutGrowth(current, next []netmap.NodeInfo) []netmap.NodeInfo {
+	candidates := make(map[string]netmap.NodeInfo, len(next))
+	for _, n := range next {
+		candidates[string(n.PublicKey())] = n
+	}
+	var res []netmap.NodeInfo
+	for _, old := range current {
+		n, ok := candidates[string(old.PublicKey())]
+		if !ok {
+			continue
+		}
+		if nodesSize([]netmap.NodeInfo{n}) > nodesSize([]netmap.NodeInfo{old}) {
+			switch {
+			case n.IsMaintenance():
+				old.SetMaintenance()
+			case n.IsOnline():
+				old.SetOnline()
+			}
+			n = old
+		}
+		res = append(res, n)
+	}
+	return res
+}
+
 // admitNetMap checks the projected size of the transaction publishing a map
 // of mapBytes which replaces one of previousBytes. Shrinking is always allowed.
 func (s *Store) admitNetMap(mapBytes, previousBytes, nodes int) bool {
@@ -105,8 +139,7 @@ func (s *Store) admitPeer(ctx context.Context, clock epochClock, node netmap.Nod
 			nodes = append(nodes, p.Node)
 		}
 	}
-	if !s.admitNetMap(len(snapshot(clock.Epoch, clock.Version, nodes)),
-		len(snapshot(clock.Epoch, clock.Version, previous)), len(nodes)) {
+	if !s.admitNetMap(nodesSize(nodes), nodesSize(previous), len(nodes)) {
 		return ErrNetMapTooLarge
 	}
 	return nil
@@ -469,33 +502,36 @@ func (s *Store) Tick(ctx context.Context, now time.Time) (uint64, error) {
 		if err != nil {
 			return clock.Epoch, err
 		}
-		publish := expired || res.Responses[2].GetResponseRange().Count != 0
-		var next string
-		if publish {
-			next = snapshot(clock.Epoch, clock.Version+1, nodes)
-			current, err := s.get(ctx, s.snapshotKey(clock.Version))
-			if err != nil {
-				return clock.Epoch, err
+		if expired || res.Responses[2].GetResponseRange().Count != 0 {
+			var current []netmap.NodeInfo
+			if clock.Version != 0 {
+				m, err := s.readVersion(ctx, clock.Version)
+				if err != nil {
+					return clock.Epoch, err
+				}
+				current = m.Nodes()
 			}
-			var size int
-			if len(current.Kvs) != 0 {
-				size = len(current.Kvs[0].Value)
+			publish, pending := true, false
+			if !s.admitNetMap(nodesSize(nodes), nodesSize(current), len(nodes)) {
+				// Removals must not wait for the map to fit. Publish them and
+				// keep the rest pending, with the epochs going either way.
+				nodes = withoutGrowth(current, nodes)
+				publish = snapshot(0, 0, nodes) != snapshot(0, 0, current)
+				pending = true
 			}
-			if !s.admitNetMap(len(next), size, len(nodes)) {
-				// Keep the epochs going under the current map and keep the
-				// change pending until the map fits.
-				publish = false
+			if pending {
 				ops = append(ops, clientv3.OpPut(s.prefix+peerChange, ""))
+			} else {
+				ops = append(ops, clientv3.OpDelete(s.prefix+peerChange))
 			}
-		}
-		if publish {
-			clock.Version++
-			clock.MapEpochs = append(clock.MapEpochs, clock.Epoch)
-			ops = append(ops, clientv3.OpDelete(s.prefix+peerChange),
-				clientv3.OpPut(s.snapshotKey(clock.Version), next))
-			if clock.Version > previousSnapshots {
-				clock.MapEpochs = clock.MapEpochs[1:]
-				ops = append(ops, clientv3.OpDelete(s.snapshotKey(clock.Version-previousSnapshots-1)))
+			if publish {
+				clock.Version++
+				clock.MapEpochs = append(clock.MapEpochs, clock.Epoch)
+				ops = append(ops, clientv3.OpPut(s.snapshotKey(clock.Version), snapshot(clock.Epoch, clock.Version, nodes)))
+				if clock.Version > previousSnapshots {
+					clock.MapEpochs = clock.MapEpochs[1:]
+					ops = append(ops, clientv3.OpDelete(s.snapshotKey(clock.Version-previousSnapshots-1)))
+				}
 			}
 		}
 		data, err := json.Marshal(clock)
