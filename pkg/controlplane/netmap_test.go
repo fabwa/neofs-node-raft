@@ -3,8 +3,10 @@ package controlplane
 import (
 	"bytes"
 	"encoding/hex"
+	"math"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,8 @@ import (
 	protonetmap "github.com/nspcc-dev/neofs-sdk-go/proto/netmap"
 	"github.com/stretchr/testify/require"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -291,4 +295,70 @@ func TestRegistrationsDoNotSpinEpochs(t *testing.T) {
 	epoch, err := s.Tick(ctx, time.Now().Add(joinDelay))
 	require.NoError(t, err)
 	require.Equal(t, first, epoch)
+}
+
+func TestNetMapPreflight(t *testing.T) {
+	s := catalogStore(t)
+	require.Equal(t, defaultMaxRequestBytes, s.maxRequestBytes)
+	core, logs := observer.New(zap.WarnLevel)
+	WithLogger(zap.New(core))(s)
+	WithMaxRequestBytes(0)(s)
+	require.Equal(t, defaultMaxRequestBytes, s.maxRequestBytes)
+	WithMaxRequestBytes(100_000)(s)
+
+	const mapLimit = 100_000*netMapRejectPercent/100 - tickOverhead
+	require.True(t, s.admitNetMap(1000, 0, 1))
+	require.Zero(t, logs.Len())
+	require.True(t, s.admitNetMap(50_000, 0, 1))
+	require.Equal(t, 1, logs.FilterLevelExact(zap.WarnLevel).Len())
+	require.False(t, s.admitNetMap(mapLimit+1000, 0, 1))
+	require.Equal(t, 1, logs.FilterLevelExact(zap.ErrorLevel).Len())
+	// An oversized map can still shrink.
+	require.True(t, s.admitNetMap(mapLimit+1000, mapLimit+2000, 1))
+	require.False(t, s.admitNetMap(math.MaxInt32, 0, 1))
+
+	peer := func(padding int) netmap.NodeInfo {
+		n := netmaptest.NodeInfo()
+		n.SetAttribute("Padding", strings.Repeat("x", padding))
+		return n
+	}
+	ctx := t.Context()
+	first, second := peer(20_000), peer(20_000)
+	require.NoError(t, s.AddPeer(first))
+	require.NoError(t, s.AddPeer(second))
+	require.ErrorIs(t, s.AddPeer(peer(30_000)), ErrNetMapTooLarge)
+	_, err := s.GetPeer(first.PublicKey())
+	require.NoError(t, err)
+	// Repeating a registration does not grow the map.
+	require.NoError(t, s.AddPeer(first))
+	_, err = s.Tick(ctx, time.Now().Add(2*time.Hour))
+	require.NoError(t, err)
+	published, err := s.NetMap()
+	require.NoError(t, err)
+	require.Len(t, published.Nodes(), 2)
+
+	// Growth which only Tick sees, as after concurrent registrations or a
+	// lowered limit: the epoch advances under the old map.
+	WithMaxRequestBytes(defaultMaxRequestBytes)(s)
+	third := peer(30_000)
+	require.NoError(t, s.AddPeer(third))
+	WithMaxRequestBytes(100_000)(s)
+	epoch, err := s.Epoch()
+	require.NoError(t, err)
+	next, err := s.Tick(ctx, time.Now().Add(4*time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, epoch+1, next)
+	kept, err := s.NetMap()
+	require.NoError(t, err)
+	require.Equal(t, published.Version(), kept.Version())
+	require.Len(t, kept.Nodes(), 2)
+
+	// The change stays pending until the map fits again.
+	require.NoError(t, s.UpdatePeerState(third.PublicKey(), nil))
+	_, err = s.Tick(ctx, time.Now().Add(6*time.Hour))
+	require.NoError(t, err)
+	kept, err = s.NetMap()
+	require.NoError(t, err)
+	require.Greater(t, kept.Version(), published.Version())
+	require.Len(t, kept.Nodes(), 2)
 }

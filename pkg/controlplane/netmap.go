@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	protoencoding "github.com/nspcc-dev/neofs-sdk-go/proto/encoding"
 	protonetmap "github.com/nspcc-dev/neofs-sdk-go/proto/netmap"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
 )
 
 // ErrPeerNotFound means the peer has left the network or missed its heartbeats.
@@ -47,6 +49,67 @@ type epochClock struct {
 	Version uint64
 	// First epoch of each retained map, oldest to newest.
 	MapEpochs []uint64
+}
+
+// An oversized map would fail at etcd's request limit on every attempt to
+// publish it. Warn early and refuse to grow while there is still room.
+const (
+	defaultMaxRequestBytes = 1536 * 1024 // etcd --max-request-bytes default
+	netMapWarnPercent      = 60
+	netMapRejectPercent    = 80
+	// Room for the clock, the cleanup of expired peers and encoding overhead
+	// of the transaction that publishes a map.
+	tickOverhead = 16 * 1024
+)
+
+// ErrNetMapTooLarge means the netmap cannot grow within the etcd request limit.
+var ErrNetMapTooLarge = errors.New("netmap too large for an etcd transaction")
+
+// admitNetMap checks the projected size of the transaction publishing a map
+// of mapBytes which replaces one of previousBytes. Shrinking is always allowed.
+func (s *Store) admitNetMap(mapBytes, previousBytes, nodes int) bool {
+	size := mapBytes + tickOverhead
+	percent := size * 100 / s.maxRequestBytes
+	if percent < netMapWarnPercent {
+		return true
+	}
+	fields := []zap.Field{zap.Int("projected_bytes", size), zap.Int("max_request_bytes", s.maxRequestBytes),
+		zap.Int("nodes", nodes)}
+	if percent >= netMapRejectPercent && mapBytes > previousBytes {
+		s.log.Error("refusing netmap growth close to the etcd request limit, remove nodes or shorten their attributes", fields...)
+		return false
+	}
+	s.log.Warn("netmap is approaching the etcd request limit", fields...)
+	return true
+}
+
+// admitPeer projects the netmap with node added to or replaced in the
+// candidates. Concurrent registrations can overshoot; Tick checks again.
+func (s *Store) admitPeer(ctx context.Context, clock epochClock, node netmap.NodeInfo) error {
+	res, err := s.get(ctx, s.prefix+peerPrefix, clientv3.WithPrefix())
+	if err != nil {
+		return err
+	}
+	nodes := []netmap.NodeInfo{node}
+	var previous []netmap.NodeInfo
+	for _, kv := range res.Kvs {
+		var p candidate
+		if err := json.Unmarshal(kv.Value, &p); err != nil {
+			return err
+		}
+		if p.expired(clock) {
+			continue
+		}
+		previous = append(previous, p.Node)
+		if !bytes.Equal(p.Node.PublicKey(), node.PublicKey()) {
+			nodes = append(nodes, p.Node)
+		}
+	}
+	if !s.admitNetMap(len(snapshot(clock.Epoch, clock.Version, nodes)),
+		len(snapshot(clock.Epoch, clock.Version, previous)), len(nodes)) {
+		return ErrNetMapTooLarge
+	}
+	return nil
 }
 
 func (s *Store) snapshotKey(version uint64) string {
@@ -289,6 +352,12 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 				return err
 			}
 		}
+		// Registrations repeat often. Only measure the map if this one grows it.
+		if node != nil && (rev == 0 || p.expired(clock) || len(protoencoding.Marshal(*node)) > len(protoencoding.Marshal(p.Node))) {
+			if err := s.admitPeer(ctx, clock, *node); err != nil {
+				return err
+			}
+		}
 		op := clientv3.OpDelete(k)
 		changed := true
 		if state != protonetmap.NodeInfo_OFFLINE {
@@ -400,11 +469,30 @@ func (s *Store) Tick(ctx context.Context, now time.Time) (uint64, error) {
 		if err != nil {
 			return clock.Epoch, err
 		}
-		if expired || res.Responses[2].GetResponseRange().Count != 0 {
+		publish := expired || res.Responses[2].GetResponseRange().Count != 0
+		var next string
+		if publish {
+			next = snapshot(clock.Epoch, clock.Version+1, nodes)
+			current, err := s.get(ctx, s.snapshotKey(clock.Version))
+			if err != nil {
+				return clock.Epoch, err
+			}
+			var size int
+			if len(current.Kvs) != 0 {
+				size = len(current.Kvs[0].Value)
+			}
+			if !s.admitNetMap(len(next), size, len(nodes)) {
+				// Keep the epochs going under the current map and keep the
+				// change pending until the map fits.
+				publish = false
+				ops = append(ops, clientv3.OpPut(s.prefix+peerChange, ""))
+			}
+		}
+		if publish {
 			clock.Version++
 			clock.MapEpochs = append(clock.MapEpochs, clock.Epoch)
 			ops = append(ops, clientv3.OpDelete(s.prefix+peerChange),
-				clientv3.OpPut(s.snapshotKey(clock.Version), snapshot(clock.Epoch, clock.Version, nodes)))
+				clientv3.OpPut(s.snapshotKey(clock.Version), next))
 			if clock.Version > previousSnapshots {
 				clock.MapEpochs = clock.MapEpochs[1:]
 				ops = append(ops, clientv3.OpDelete(s.snapshotKey(clock.Version-previousSnapshots-1)))

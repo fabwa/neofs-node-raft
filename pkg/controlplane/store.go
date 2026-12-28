@@ -32,14 +32,15 @@ type Store struct {
 	policy revisionTracker
 	// Owner index, quota limits and usage reports. Only followed once quota
 	// accounting is needed, to spare other nodes the report traffic.
-	accounting revisionTracker
-	following  bool
-	log        *zap.Logger
-	ctx        context.Context
-	kv         *clientv3.Client
-	prefix     string
-	id         string
-	settings   NetworkSettings
+	accounting      revisionTracker
+	following       bool
+	log             *zap.Logger
+	maxRequestBytes int
+	ctx             context.Context
+	kv              *clientv3.Client
+	prefix          string
+	id              string
+	settings        NetworkSettings
 }
 
 func (s *Store) request() (context.Context, context.CancelFunc) {
@@ -123,13 +124,24 @@ func WithLogger(log *zap.Logger) Option {
 	return func(s *Store) { s.log = log }
 }
 
+// WithMaxRequestBytes sets the request limit of the etcd servers, their
+// --max-request-bytes. Zero keeps the default.
+func WithMaxRequestBytes(n int) Option {
+	return func(s *Store) {
+		if n > 0 {
+			s.maxRequestBytes = n
+		}
+	}
+}
+
 func newStore(ctx context.Context, kv *clientv3.Client, prefix string, settings NetworkSettings) *Store {
 	return &Store{
-		ctx:      ctx,
-		kv:       kv,
-		prefix:   prefix,
-		settings: settings,
-		log:      zap.NewNop(),
+		ctx:             ctx,
+		kv:              kv,
+		prefix:          prefix,
+		settings:        settings,
+		log:             zap.NewNop(),
+		maxRequestBytes: defaultMaxRequestBytes,
 		// "eacls/" sorts right after "containers/" and "deleted/".
 		policy:     revisionTracker{from: containerPrefix, to: eaclPrefix},
 		accounting: revisionTracker{from: ownerIndexPrefix, to: usagePrefix},

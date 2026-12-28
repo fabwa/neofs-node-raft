@@ -35,6 +35,9 @@ func TestControlPlane(t *testing.T) {
 	p.ObjectGracePeriod = -time.Second
 	require.Error(t, p.Validate())
 	p.ObjectGracePeriod = 0
+	p.MaxRequestBytes = -1
+	require.Error(t, p.Validate())
+	p.MaxRequestBytes = 0
 	require.NoError(t, p.Validate())
 	for _, ep := range []string{"", "https://example.com:2379", "http://example.com:2379", "http://localhost:2379", "http://127.0.0.1:0", "http://127.0.0.1:99999", "http://127.0.0.1:2379/abc", "http://foo@127.0.0.1:2379", "tcp://127.0.0.1:2379"} {
 		bad := p

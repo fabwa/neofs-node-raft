@@ -21,6 +21,7 @@ type ControlPlane struct {
 	CleanupThreshold  uint64        `mapstructure:"cleanup_threshold"`
 	MaxObjectSize     uint64        `mapstructure:"max_object_size"`
 	TombstoneLifetime uint64        `mapstructure:"tombstone_lifetime"`
+	MaxRequestBytes   int           `mapstructure:"max_request_bytes"`
 	CA                string        `mapstructure:"ca"`
 	Cert              string        `mapstructure:"cert"`
 	Key               string        `mapstructure:"key"`
@@ -39,6 +40,9 @@ func (p ControlPlane) Validate() error {
 	}
 	if p.EpochDuration < time.Second || p.EpochDuration%time.Second != 0 {
 		return errors.New("control_plane.epoch_duration must be a positive whole number of seconds")
+	}
+	if p.MaxRequestBytes < 0 {
+		return errors.New("control_plane.max_request_bytes cannot be negative")
 	}
 	secure := p.CA != "" || p.Cert != "" || p.Key != ""
 	if secure && (p.CA == "" || p.Cert == "" || p.Key == "") {
