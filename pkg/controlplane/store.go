@@ -134,6 +134,20 @@ func WithMaxRequestBytes(n int) Option {
 	}
 }
 
+// ConfigureRequestLimit lets an etcd client send requests as large as servers
+// with the given --max-request-bytes accept. The client refuses to send more
+// than 2 MiB on its own, which would stop a larger netmap from ever being
+// published. Receiving is unlimited by default and stays so.
+func ConfigureRequestLimit(c *clientv3.Config, maxRequestBytes int) {
+	const (
+		clientDefault = 2 * 1024 * 1024
+		grpcOverhead  = 256 * 1024
+	)
+	if maxRequestBytes > clientDefault-grpcOverhead {
+		c.MaxCallSendMsgSize = maxRequestBytes + grpcOverhead
+	}
+}
+
 func newStore(ctx context.Context, kv *clientv3.Client, prefix string, settings NetworkSettings) *Store {
 	return &Store{
 		ctx:             ctx,

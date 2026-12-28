@@ -44,6 +44,7 @@ control_plane:
   object_grace_period: 60s
   max_object_size: 8388608
   tombstone_lifetime: 604800
+  max_request_bytes: 1572864
 ```
 
 For a disposable local test, omit all three TLS paths and use
@@ -77,6 +78,7 @@ These settings are local to each storage node. Restart the node after changes.
 | `cache_ttl` | `15s` | Reuse a confirmed container and eACL revision for object requests. |
 | `quota_ttl` | `10m` | Reuse confirmed quota data for the same container and owner. |
 | `object_grace_period` | `60s` | Bound both caches and permit follower reads during a quorum outage. |
+| `max_request_bytes` | `1572864` | The etcd servers' `--max-request-bytes`; bounds the [netmap size](#netmap-size). |
 
 A container, eACL or deletion change invalidates cached policies as soon as the
 node sees its revision. Writes elsewhere in etcd, such as usage reports or user

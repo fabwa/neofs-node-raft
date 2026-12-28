@@ -46,6 +46,7 @@ func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 		DialKeepAliveTime:    etcdKeepAliveInterval,
 		DialKeepAliveTimeout: etcdKeepAliveTimeout,
 	}
+	controlplane.ConfigureRequestLimit(&clientConfig, settings.MaxRequestBytes)
 	if settings.CA != "" {
 		info := transport.TLSInfo{TrustedCAFile: settings.CA, CertFile: settings.Cert, KeyFile: settings.Key}
 		var err error

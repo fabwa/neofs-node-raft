@@ -5,7 +5,11 @@ import (
 	"encoding/hex"
 	"math"
 	"math/big"
+	"net"
+	"os"
+	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -361,4 +365,49 @@ func TestNetMapPreflight(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, kept.Version(), published.Version())
 	require.Len(t, kept.Nodes(), 2)
+}
+
+// Servers may allow requests beyond the client's own 2 MiB send limit.
+func TestLargeNetMap(t *testing.T) {
+	bin := os.Getenv("NEOFS_TEST_ETCD_BIN")
+	if bin == "" {
+		t.Skip("set NEOFS_TEST_ETCD_BIN to a local etcd binary")
+	}
+	const maxRequestBytes = 8 * 1024 * 1024
+	address := func() string {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		require.NoError(t, err)
+		require.NoError(t, l.Close())
+		return "http://" + l.Addr().String()
+	}
+	client, peers := address(), address()
+	cmd := exec.CommandContext(t.Context(), bin, "--data-dir", t.TempDir(),
+		"--listen-client-urls", client, "--advertise-client-urls", client, "--listen-peer-urls", peers,
+		"--max-request-bytes", strconv.Itoa(maxRequestBytes), "--log-level", "error")
+	cmd.Env = []string{"NO_PROXY=*"}
+	cmd.Stderr = os.Stderr
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Wait() }) // The test context kills it.
+
+	config := clientv3.Config{Endpoints: []string{client}, DialTimeout: requestTimeout}
+	ConfigureRequestLimit(&config, maxRequestBytes)
+	kv, err := clientv3.New(config)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = kv.Close() })
+	s, err := Open(t.Context(), kv, NetworkSettings{Magic: 1, Duration: time.Hour}, WithMaxRequestBytes(maxRequestBytes))
+	require.NoError(t, err)
+
+	for range 5 {
+		n := netmaptest.NodeInfo()
+		n.SetAttribute("Padding", strings.Repeat("x", 500_000))
+		require.NoError(t, s.AddPeer(n))
+	}
+	for i := range 2 {
+		epoch, err := s.Tick(t.Context(), time.Now().Add(time.Duration(i+1)*2*time.Hour))
+		require.NoError(t, err)
+		require.EqualValues(t, i+2, epoch)
+	}
+	m, err := s.NetMap()
+	require.NoError(t, err)
+	require.Len(t, m.Nodes(), 5)
 }
