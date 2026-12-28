@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -352,4 +353,29 @@ func TestObjectPolicyCache(t *testing.T) {
 	s.floor.confirmed = time.Now().Add(-src.CacheTTL)
 	s.floor.mu.Unlock()
 	check(3, table.Marshal())
+}
+
+func TestContainerDomainValidation(t *testing.T) {
+	s := catalogStore(t)
+	put := func(name, zone string) error {
+		owner := usertest.User()
+		c := catalogContainer(t, owner.ID)
+		c.SetAttribute("__NEOFS__NAME", name)
+		c.SetAttribute("__NEOFS__ZONE", zone)
+		_, err := s.Put(t.Context(), c, owner.PublicKeyBytes, catalogSign(t, owner, c.Marshal()), nil, nil, nil, nil, nil)
+		return err
+	}
+	for _, name := range []string{"photos", "photos.team-a", "Photos.b", "access-box-storage", strings.Repeat("a", 63)} {
+		require.NoError(t, put(name, "container"), name)
+	}
+	require.NoError(t, put("other", "zone"))
+	// Console namespaces stay resolvable.
+	_, err := s.ResolveContainer("photos.team-a.container")
+	require.NoError(t, err)
+
+	for _, name := range []string{".a", "a.", "a..b", "a.b.c", "a b", "a_b", "-a", "a-", "a/b", "ä", strings.Repeat("a", 64)} {
+		require.ErrorContains(t, put(name, "container"), "invalid container domain name", name)
+	}
+	// This would claim the name of bucket "a" in namespace "b".
+	require.ErrorContains(t, put("a", "b.container"), "invalid container domain zone")
 }

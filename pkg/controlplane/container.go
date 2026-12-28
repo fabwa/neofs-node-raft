@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -47,6 +49,31 @@ func (s *Store) domainKey(c container.Container) string {
 		return ""
 	}
 	return s.prefix + "names/" + strings.ToLower(d.Name()+"."+d.Zone())
+}
+
+// A DNS label. Names are indexed in lower case, so either case is accepted.
+var domainLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`).MatchString
+
+// validateDomain keeps the name index unambiguous. The key joins name and zone
+// with a dot, and the Console writes buckets of a non-default namespace as
+// "<bucket>.<namespace>" in the default "container" zone. So a name is one or
+// two labels and the zone exactly one: otherwise name "a" in zone "b.container"
+// would claim the entry of bucket "a" in namespace "b".
+//
+// Only new containers are checked, existing ones stay usable and removable.
+func validateDomain(c container.Container) error {
+	d := c.ReadDomain()
+	if d.Name() == "" {
+		return nil
+	}
+	labels := strings.Split(d.Name(), ".")
+	if len(labels) > 2 || slices.ContainsFunc(labels, func(l string) bool { return !domainLabel(l) }) {
+		return fmt.Errorf("invalid container domain name %q: expected <label> or <bucket>.<namespace>", d.Name())
+	}
+	if !domainLabel(d.Zone()) {
+		return fmt.Errorf("invalid container domain zone %q: expected a single label", d.Zone())
+	}
+	return nil
 }
 
 // ResolveContainer looks up a fully qualified name registered with the catalog.
@@ -112,6 +139,9 @@ func (s *Store) Put(ctx context.Context, c container.Container, pub, sig, token 
 				return cid.ID{}, fmt.Errorf("unsupported system attribute %q", k)
 			}
 		}
+	}
+	if err := validateDomain(c); err != nil {
+		return cid.ID{}, err
 	}
 	raw := c.Marshal()
 	id := cid.NewFromMarshalledContainer(raw)
