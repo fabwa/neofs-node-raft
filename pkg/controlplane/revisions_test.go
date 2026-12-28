@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"github.com/nspcc-dev/neofs-sdk-go/eacl"
 	netmaptest "github.com/nspcc-dev/neofs-sdk-go/netmap/test"
@@ -254,4 +255,26 @@ func TestQuotaUsageSnapshotReuse(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = objects.AvailableQuotasLeft(id, owner.ID)
 	require.Error(t, err)
+}
+
+// A missing container is only believed at the revision it was read at.
+func TestCachedAbsence(t *testing.T) {
+	s := catalogStore(t)
+	watching(t, s)
+	id := cid.ID{1}
+	objects := s.Objects(0)
+	objects.CacheTTL = time.Minute
+	key := objectReadKey([]string{s.containerKey(id), s.tableKey(id)})
+	read := func() int64 {
+		t.Helper()
+		_, _, err := objects.GetPolicy(id)
+		require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
+		r, ok := s.objectReads.cache.Get(key)
+		require.True(t, ok)
+		return r.Header.Revision
+	}
+	first := read()
+	unrelatedWrite(t, s)
+	require.True(t, s.policy.unchanged(t.Context(), s, first, first+1))
+	require.Greater(t, read(), first)
 }

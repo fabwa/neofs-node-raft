@@ -84,9 +84,10 @@ A container, eACL or deletion change invalidates cached policies as soon as the
 node sees its revision. Writes elsewhere in etcd, such as usage reports or user
 logins, leave them cached. The node learns which is which from a watch of those
 keys. While that watch is down, compacted or behind, any newer revision
-invalidates, so a broken watch costs reads and never freshness. The watch relies
-on ordered progress notifications: use etcd 3.4.25, 3.5.8 or newer, on every
-member.
+invalidates, so a broken watch costs reads and never freshness. That requires a
+server which delivers every event: **use etcd 3.4.36, 3.5.18, 3.6 or newer on
+every member.** Older releases misorder progress notifications or lose watch
+events around compaction, which can leave a revoked eACL cached.
 
 Any policy change invalidates all cached policies of the node, not only those of
 the changed container. Cached quota limits are still invalidated by every newer

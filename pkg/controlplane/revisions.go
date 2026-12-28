@@ -26,9 +26,10 @@ const (
 // the etcd revision, can leave caches alone.
 //
 // It never guesses. While the watch is down, compacted or behind, unchanged
-// reports false and callers fall back to comparing etcd revisions. Progress
-// notifications must be ordered after the events they cover, which needs
-// etcd 3.4.25, 3.5.8 or newer.
+// reports false and callers fall back to comparing etcd revisions. It relies on
+// every event arriving before a progress notification which covers it. Older
+// servers misorder the two or lose events around compaction, so this needs
+// etcd 3.4.36, 3.5.18, 3.6 or newer.
 type revisionTracker struct {
 	// The range covers all keys under the prefixes from through to,
 	// relative to the network prefix.

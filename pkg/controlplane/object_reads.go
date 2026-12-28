@@ -38,10 +38,27 @@ func (s *Store) cachedObject(ctx context.Context, key string, ttl time.Duration)
 		return nil, false
 	}
 	revision, confirmed := s.floor.snapshot()
-	if cached.Header.Revision != revision && !s.policyUnchanged(ctx, key, cached.Header.Revision, revision) {
+	if !s.stillHolds(ctx, key, cached, revision) {
 		return nil, false
 	}
 	return cached, time.Since(confirmed) < ttl && len(cached.Responses[0].GetResponseRange().Kvs) != 0
+}
+
+// stillHolds reports whether a cached lookup is also the answer at revision.
+// The policer removes objects of containers which are not found, so that
+// answer is never carried to another revision on the word of a watch.
+func (s *Store) stillHolds(ctx context.Context, key string, cached *etcd.TxnResponse, revision int64) bool {
+	if cached.Header.Revision == revision {
+		return true
+	}
+	i := 0
+	for k := range strings.SplitSeq(key, "\x00") {
+		if strings.HasPrefix(k, s.prefix+containerPrefix) && len(cached.Responses[i].GetResponseRange().Kvs) == 0 {
+			return false
+		}
+		i++
+	}
+	return s.policyUnchanged(ctx, key, cached.Header.Revision, revision)
 }
 
 func (s *Store) readObject(ctx context.Context, keys []string, ttl time.Duration) (*etcd.TxnResponse, error) {
@@ -56,7 +73,7 @@ func (s *Store) readObject(ctx context.Context, keys []string, ttl time.Duration
 			if r.Err != nil {
 				return nil, r.Err
 			}
-			if rev := r.Val.(int64); rev == cached.Header.Revision || s.policyUnchanged(ctx, key, cached.Header.Revision, rev) {
+			if s.stillHolds(ctx, key, cached, r.Val.(int64)) {
 				return cached, nil
 			}
 		}
