@@ -78,7 +78,19 @@ These settings are local to each storage node. Restart the node after changes.
 | `quota_ttl` | `10m` | Reuse confirmed quota data for the same container and owner. |
 | `object_grace_period` | `60s` | Bound both caches and permit follower reads during a quorum outage. |
 
-A newer catalog revision invalidates both caches as soon as the node sees it.
+A container, eACL or deletion change invalidates cached policies as soon as the
+node sees its revision. Writes elsewhere in etcd, such as usage reports or user
+logins, leave them cached. The node learns which is which from a watch of those
+keys. While that watch is down, compacted or behind, any newer revision
+invalidates, so a broken watch costs reads and never freshness. The watch relies
+on ordered progress notifications: use etcd 3.4.25, 3.5.8 or newer, on every
+member.
+
+Any policy change invalidates all cached policies of the node, not only those of
+the changed container. Cached quota limits are still invalidated by every newer
+revision. A second watch covers usage reports, the owner index and quota
+limits: summed usage is rebuilt only when one of those or the netmap changes.
+
 The node checks the catalog at least once a second during normal epoch polling.
 Confirmation of an unchanged revision renews its lifetime. Catalog mutations
 still require quorum. NetworkInfo reports the locally applied epoch and map.
@@ -141,11 +153,11 @@ takes uploads of more than half of the remaining bytes within one interval,
 or a failure to publish.
 
 The node checks each chunk against the remaining physical bytes locally.
-A newer observed revision invalidates cached limits and usage together.
+A newer observed revision invalidates cached limits.
 With the defaults, the 60-second grace period bounds quota reuse during
 an outage. In strict mode a new PUT confirms its access policy against
 quorum first. An upload in progress can share a quota refresh for up to
-one five-second reporting interval at the same revision.
+five seconds at the same revision, independently of how often nodes report.
 
 Quota checks do not reserve capacity. Reports lag writes, so concurrent
 uploads can temporarily exceed a hard limit.
@@ -155,6 +167,50 @@ can therefore allow overages. Enforcement resumes when complete reports
 are available. The node still checks ownership, eACLs and placement. A
 known hard-limit violation is rejected before the chunk goes to storage.
 Monitor quota warnings and the leases on `usage/<hex>/current`.
+
+## Production etcd settings
+
+The catalog must stay small and fast. Run the cluster with at least:
+
+```sh
+etcd --auto-compaction-mode=periodic --auto-compaction-retention=5m \
+  --quota-backend-bytes=8589934592 ...
+```
+
+* **Compaction.** etcd keeps every old value until compaction and turns
+  read-only when its backend quota is full. Keep five minutes of history. One
+  hour is reasonable only with headroom-gated usage reporting, where nodes
+  postpone reports that cannot affect a quota, and measured growth that stays
+  well inside the quota. Storage nodes restart their watches after compaction.
+* **Quota.** 8 GiB instead of the 2 GiB default.
+* **Defragmentation.** Compaction frees pages inside the file only. Defragment
+  one member at a time, waiting for it to be healthy again, and the leader
+  last. A member does not serve requests while it defragments.
+* **Disks.** Give each member a dedicated NVMe device.
+* **Placement.** Keep the quorum inside one region, on separate failure
+  domains. Never stretch it over a WAN: strict object reads allow a quorum
+  check 750 ms before they fail.
+* **Alerts.** Alert when `etcd_mvcc_db_total_size_in_bytes` exceeds 60% of
+  `etcd_server_quota_backend_bytes`, and when the 99th percentile of
+  `etcd_disk_wal_fsync_duration_seconds` exceeds 10 ms. Also watch for leader
+  changes.
+
+### Netmap size
+
+The whole netmap is one value, published in one transaction, so it must fit in
+the etcd request limit (`--max-request-bytes`, 1.5 MiB by default). Storage
+nodes warn when the projected transaction exceeds 60% of the limit. Above 80%
+they refuse new candidates and larger node attributes. Should a map grow that
+far anyway, epochs keep advancing under the previous map, and the change stays
+pending until nodes are removed or the limit is raised. If you change the etcd
+flag, set `control_plane.max_request_bytes` to the same value on every node.
+
+## Container names
+
+New containers may name a domain of one label, or two as in
+`<bucket>.<namespace>`, plus a single-label zone. A label is 1 to 63 ASCII
+letters, digits or inner hyphens. Other names, including S3 bucket names with
+underscores or several dots, are rejected. Existing containers are unaffected.
 
 ## Compatibility and recovery
 
@@ -169,8 +225,7 @@ Monitor quota warnings and the leases on `usage/<hex>/current`.
   payload-only signature can retry the current table but cannot restore a
   superseded table. Deleting a container permanently retires its ID.
 * Back up etcd together with node state and shards. Test restores offline.
-  Monitor backend size and request limits. The full netmap must fit in one
-  etcd transaction. Deletion markers are retained indefinitely.
+  Monitor backend size and request limits. Deletion markers are retained indefinitely.
   Compaction of etcd history alone cannot reclaim these keys.
 * The node records the catalog identity on first startup. Do not reset it,
   attach existing shards to a new network, or point running nodes at restored
