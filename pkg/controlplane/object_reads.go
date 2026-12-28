@@ -29,15 +29,16 @@ func refreshKey(key string, revision int64) string {
 	return key + "\x00" + strconv.FormatInt(revision, 10)
 }
 
-// cachedObject returns an entry at the last observed revision and whether
-// it can be used without a quorum check. Never reuse an absence for GC.
-func (s *Store) cachedObject(key string, ttl time.Duration) (*etcd.TxnResponse, bool) {
+// cachedObject returns an entry which still holds at the last observed revision
+// and whether it can be used without a quorum check. Never reuse an absence
+// for GC.
+func (s *Store) cachedObject(ctx context.Context, key string, ttl time.Duration) (*etcd.TxnResponse, bool) {
 	cached, ok := s.objectReads.cache.Get(key)
 	if !ok {
 		return nil, false
 	}
 	revision, confirmed := s.floor.snapshot()
-	if cached.Header.Revision != revision {
+	if cached.Header.Revision != revision && !s.policyUnchanged(ctx, key, cached.Header.Revision, revision) {
 		return nil, false
 	}
 	return cached, time.Since(confirmed) < ttl && len(cached.Responses[0].GetResponseRange().Kvs) != 0
@@ -45,7 +46,7 @@ func (s *Store) cachedObject(key string, ttl time.Duration) (*etcd.TxnResponse, 
 
 func (s *Store) readObject(ctx context.Context, keys []string, ttl time.Duration) (*etcd.TxnResponse, error) {
 	key := objectReadKey(keys)
-	if cached, fresh := s.cachedObject(key, ttl); fresh {
+	if cached, fresh := s.cachedObject(ctx, key, ttl); fresh {
 		return cached, nil
 	} else if cached != nil {
 		select {
@@ -55,7 +56,7 @@ func (s *Store) readObject(ctx context.Context, keys []string, ttl time.Duration
 			if r.Err != nil {
 				return nil, r.Err
 			}
-			if r.Val == cached.Header.Revision {
+			if rev := r.Val.(int64); rev == cached.Header.Revision || s.policyUnchanged(ctx, key, cached.Header.Revision, rev) {
 				return cached, nil
 			}
 		}
@@ -75,20 +76,20 @@ func (s *Store) readObject(ctx context.Context, keys []string, ttl time.Duration
 			return result.Val.(*etcd.TxnResponse), nil
 		}
 		// Another caller may have a shorter TTL or have observed a newer revision.
-		if cached, fresh := s.cachedObject(key, ttl); fresh {
+		if cached, fresh := s.cachedObject(ctx, key, ttl); fresh {
 			return cached, nil
 		}
 		return s.fetchObject(ctx, key, keys)
 	}
 }
 
-// A usage report can invalidate every reader of the same policy at once.
+// A policy change can invalidate every reader of the same policy at once.
 // Only share the refresh among readers at the same observed revision.
 func (s *Store) refreshObject(key string, keys []string, ttl time.Duration) <-chan singleflight.Result {
 	revision, _ := s.floor.snapshot()
 	return s.objectReads.refresh.DoChan(refreshKey(key, revision), func() (any, error) {
 		// A previous refresh may have finished since the initial cache miss.
-		if cached, fresh := s.cachedObject(key, ttl); fresh {
+		if cached, fresh := s.cachedObject(s.ctx, key, ttl); fresh {
 			return cached, nil
 		}
 		call, cancel := s.request()

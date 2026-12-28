@@ -111,7 +111,7 @@ func (s *Store) publishUsage(ctx context.Context, key []byte, usage []ContainerU
 			return err
 		}
 	}
-	base := s.prefix + "usage/" + node + "/"
+	base := s.prefix + usagePrefix + node + "/"
 	skip := alive && last.digest == report.digest
 	if !skip && alive && mayPostpone && time.Since(last.written) < usageMaxAge {
 		within, err := s.withinBudget(ctx, last.bytes, usage)

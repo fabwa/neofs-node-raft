@@ -54,8 +54,9 @@ type ObjectSource struct {
 	store *Store
 	grace time.Duration
 
-	// CacheTTL bounds reuse of a confirmed catalog revision. A newer
-	// observed revision invalidates cached reads before the TTL expires.
+	// CacheTTL bounds reuse of a confirmed catalog revision. A container or
+	// eACL change observed by the node invalidates cached policies before the
+	// TTL expires, any newer revision does so for everything else.
 	CacheTTL time.Duration
 }
 

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
@@ -18,6 +19,11 @@ import (
 	etcd "go.etcd.io/etcd/client/v3"
 	"golang.org/x/sync/singleflight"
 )
+
+// strictQuotaTTL lets the chunks of uploads share one quota lookup when no
+// cache is configured. It limits how old a confirmation may be and is not
+// tied to how often nodes report usage.
+const strictQuotaTTL = 5 * time.Second
 
 type quota struct {
 	Soft uint64 `json:"soft"`
@@ -54,7 +60,7 @@ type UploadQuotas struct {
 
 // AvailableQuotasLeft uses the configured object cache. In strict mode a
 // new PUT checks policy against quorum first, so chunks at the same revision
-// can share a quota refresh for one usage interval.
+// can share a quota refresh for strictQuotaTTL.
 func (q *UploadQuotas) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, uint64, error) {
 	if q.Source.grace > 0 || q.Source.CacheTTL > 0 {
 		return q.Source.AvailableQuotasLeft(id, owner)
@@ -63,9 +69,9 @@ func (q *UploadQuotas) AvailableQuotasLeft(id cid.ID, owner user.ID) (uint64, ui
 	s := q.Source.store
 	keys := s.quotaKeys(id, owner)
 	key := objectReadKey(keys)
-	if cached, fresh := s.cachedObject(key, UsageReportInterval); fresh {
-		ctx, cancel := s.request()
-		defer cancel()
+	ctx, cancel := s.request()
+	defer cancel()
+	if cached, fresh := s.cachedObject(ctx, key, strictQuotaTTL); fresh {
 		return s.quotaBalance(ctx, id, owner, cached, false)
 	}
 
@@ -128,10 +134,13 @@ func (s *Store) quotaBalance(ctx context.Context, id cid.ID, owner user.ID, res 
 		min(remainingQuota(bucket.Hard, used), remainingQuota(account.Hard, total)), nil
 }
 
-// Only reuse a snapshot while the etcd revision matches exactly. In particular,
-// a lease expiry, owner-index deletion or report replacement invalidates it.
+// Only reuse a snapshot of the same netmap while no usage report or owner
+// index entry changed. In particular, a lease expiry, owner-index deletion or
+// report replacement invalidates it. Without a current watch of those keys,
+// the etcd revision has to match exactly.
 type quotaUsageCache struct {
 	mu         sync.Mutex
+	version    uint64
 	revision   int64
 	containers map[cid.ID]uint64
 	users      map[user.ID]uint64
@@ -144,11 +153,16 @@ func (s *Store) quotaTaken(ctx context.Context, version uint64, rev int64, id ci
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
-	if cache.revision != rev {
+	if s.following {
+		s.accounting.start(s)
+	}
+	if cache.containers == nil || cache.version != version ||
+		cache.revision != rev && !s.accounting.unchanged(ctx, s, cache.revision, rev) {
 		usage, err := s.readUsage(ctx, version, rev)
 		if err != nil {
 			return 0, 0, err
 		}
+		cache.version = version
 		cache.revision = rev
 		cache.containers = usage
 		cache.users = make(map[user.ID]uint64)
@@ -197,7 +211,7 @@ func (s *Store) readUsage(ctx context.Context, version uint64, rev int64) (map[c
 // readNodeUsage follows the current lease only. Paged uploads become visible
 // when their marker is published. A zero-page report explicitly means empty.
 func (s *Store) readNodeUsage(ctx context.Context, rev int64, key string, usage map[cid.ID]uint64) error {
-	base := s.prefix + "usage/" + key + "/"
+	base := s.prefix + usagePrefix + key + "/"
 	r, err := s.get(ctx, base+"current", etcd.WithRev(rev))
 	if err != nil {
 		return err

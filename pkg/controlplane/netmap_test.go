@@ -36,7 +36,7 @@ func TestEtcdNetmap(t *testing.T) {
 	s.settings.MaxObjectSize = 4096
 	s.settings.TombstoneLifetime = 2
 	open := func() *Store {
-		return &Store{ctx: s.ctx, kv: s.kv, prefix: s.prefix, settings: s.settings}
+		return newStore(s.ctx, s.kv, s.prefix, s.settings)
 	}
 	concurrent := func(f func(*Store, int) error) {
 		t.Helper()

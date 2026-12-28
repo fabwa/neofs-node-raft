@@ -63,7 +63,7 @@ func initControlPlane(c *cfg, key *keys.PrivateKey) basics {
 		MaxObjectSize:     settings.MaxObjectSize,
 		TombstoneLifetime: settings.TombstoneLifetime,
 		CleanupThreshold:  settings.CleanupThreshold,
-	})
+	}, controlplane.WithLogger(c.log))
 	fatalOnErrDetails("open control plane", err)
 	ns := newNetworkState(c.log, uint64(settings.Magic))
 	ns.updateEpochDuration(uint64(settings.EpochDuration / time.Second))

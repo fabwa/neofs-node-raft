@@ -29,16 +29,19 @@ var minContainerAPIVersion = version.New(2, 22)
 const (
 	containerPrefix   = "containers/"
 	deletionPrefix    = "deleted/"
+	eaclPrefix        = "eacls/"
+	ownerIndexPrefix  = "owners/"
+	usagePrefix       = "usage/"
 	containerPageSize = 1024
 )
 
 func (s *Store) containerKey(id cid.ID) string { return s.prefix + containerPrefix + id.String() }
-func (s *Store) tableKey(id cid.ID) string     { return s.prefix + "eacls/" + id.String() }
+func (s *Store) tableKey(id cid.ID) string     { return s.prefix + eaclPrefix + id.String() }
 func (s *Store) ownerKey(owner user.ID, id cid.ID) string {
 	return s.ownerPrefix(owner) + id.String()
 }
 func (s *Store) ownerPrefix(owner user.ID) string {
-	return s.prefix + "owners/" + owner.String() + "/"
+	return s.prefix + ownerIndexPrefix + owner.String() + "/"
 }
 func (s *Store) replayKey(id cid.ID, data []byte) string {
 	return fmt.Sprintf("%sused/%s/%x", s.prefix, id, sha256.Sum256(data))

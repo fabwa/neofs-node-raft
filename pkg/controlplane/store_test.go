@@ -39,12 +39,7 @@ func newTestStore(t *testing.T) *Store {
 		require.NoError(t, err)
 		require.NoError(t, kv.Close())
 	})
-	return &Store{
-		ctx:      t.Context(),
-		kv:       kv,
-		settings: NetworkSettings{CleanupThreshold: 3, Duration: time.Hour},
-		prefix:   prefix,
-	}
+	return newStore(t.Context(), kv, prefix, NetworkSettings{CleanupThreshold: 3, Duration: time.Hour})
 }
 
 func catalogStore(t *testing.T) *Store {

@@ -314,7 +314,7 @@ func testObjectRequestPolicy(t *testing.T, grace time.Duration) {
 func TestObjectPolicyCache(t *testing.T) {
 	ctx := t.Context()
 	s := catalogStore(t)
-	peer := &Store{ctx: ctx, kv: s.kv, prefix: s.prefix, settings: s.settings}
+	peer := newStore(ctx, s.kv, s.prefix, s.settings)
 	require.NoError(t, peer.initNetwork(ctx))
 	owner := usertest.User()
 	c := catalogContainer(t, owner.ID)

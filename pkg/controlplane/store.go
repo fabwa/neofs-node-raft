@@ -10,6 +10,7 @@ import (
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -27,11 +28,18 @@ type Store struct {
 	quotaUsage  quotaUsageCache
 	usage       usageReports
 	floor       revisionFloor
-	ctx         context.Context
-	kv          *clientv3.Client
-	prefix      string
-	id          string
-	settings    NetworkSettings
+	// Containers, eACLs and deletion markers.
+	policy revisionTracker
+	// Owner index, quota limits and usage reports. Only followed once quota
+	// accounting is needed, to spare other nodes the report traffic.
+	accounting revisionTracker
+	following  bool
+	log        *zap.Logger
+	ctx        context.Context
+	kv         *clientv3.Client
+	prefix     string
+	id         string
+	settings   NetworkSettings
 }
 
 func (s *Store) request() (context.Context, context.CancelFunc) {
@@ -107,18 +115,39 @@ func (s *Store) get(ctx context.Context, key string, opts ...clientv3.OpOption) 
 	return (*clientv3.GetResponse)(r.Responses[0].GetResponseRange()), nil
 }
 
-// Open creates the network on first use, or verifies the parameters stored
-// by its first member. The magic number scopes both keys and request signatures.
-func Open(ctx context.Context, kv *clientv3.Client, settings NetworkSettings) (*Store, error) {
-	s := &Store{
+// Option adjusts a store's local behavior.
+type Option func(*Store)
+
+// WithLogger reports catalog health problems to log.
+func WithLogger(log *zap.Logger) Option {
+	return func(s *Store) { s.log = log }
+}
+
+func newStore(ctx context.Context, kv *clientv3.Client, prefix string, settings NetworkSettings) *Store {
+	return &Store{
 		ctx:      ctx,
 		kv:       kv,
-		prefix:   fmt.Sprintf("/neofs/v1/%d/", settings.Magic),
+		prefix:   prefix,
 		settings: settings,
+		log:      zap.NewNop(),
+		// "eacls/" sorts right after "containers/" and "deleted/".
+		policy:     revisionTracker{from: containerPrefix, to: eaclPrefix},
+		accounting: revisionTracker{from: ownerIndexPrefix, to: usagePrefix},
+	}
+}
+
+// Open creates the network on first use, or verifies the parameters stored
+// by its first member. The magic number scopes both keys and request signatures.
+func Open(ctx context.Context, kv *clientv3.Client, settings NetworkSettings, opts ...Option) (*Store, error) {
+	s := newStore(ctx, kv, fmt.Sprintf("/neofs/v1/%d/", settings.Magic), settings)
+	for _, o := range opts {
+		o(s)
 	}
 	if err := s.initNetwork(ctx); err != nil {
 		return nil, err
 	}
+	s.following = true
+	s.policy.start(s)
 	return s, nil
 }
 
