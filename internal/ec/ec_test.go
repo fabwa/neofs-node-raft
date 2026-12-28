@@ -59,6 +59,10 @@ func TestEncode(t *testing.T) {
 
 	data := testutil.RandByteSlice(4 << 10)
 
+	t.Run("large parts", func(t *testing.T) {
+		testEncode(t, rules[0], testutil.RandByteSlice(1<<20))
+	})
+
 	t.Run("empty", func(t *testing.T) {
 		for _, rule := range rules {
 			t.Run(rule.String(), func(t *testing.T) {

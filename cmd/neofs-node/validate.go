@@ -60,6 +60,12 @@ func validateConfig(c *config.Config) error {
 		if !sc.Mode.IsValid() {
 			return fmt.Errorf("unknown shard mode: %s (shard %d)", sc.Mode, shardNum)
 		}
+		switch sc.Metabase.PageSize {
+		case 0, 4 << 10, 8 << 10, 16 << 10, 32 << 10, 64 << 10:
+		default:
+			return fmt.Errorf("invalid metabase page size: %d (shard %d), expected zero or a power of two from 4 KiB to 64 KiB",
+				sc.Metabase.PageSize, shardNum)
+		}
 		if sc.Metabase.SearchIterationLimit != nil && *sc.Metabase.SearchIterationLimit < 0 {
 			return fmt.Errorf("invalid search iteration limit: %d (shard %d), expected non-negative value",
 				*sc.Metabase.SearchIterationLimit, shardNum)

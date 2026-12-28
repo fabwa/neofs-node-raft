@@ -23,6 +23,7 @@ import (
 	"github.com/nspcc-dev/neo-go/pkg/crypto/keys"
 	"github.com/nspcc-dev/neofs-node/internal/chaintime"
 	iec "github.com/nspcc-dev/neofs-node/internal/ec"
+	igrpc "github.com/nspcc-dev/neofs-node/internal/grpc"
 	iobject "github.com/nspcc-dev/neofs-node/internal/object"
 	isessions "github.com/nspcc-dev/neofs-node/internal/sessions"
 	islices "github.com/nspcc-dev/neofs-node/internal/slices"
@@ -435,6 +436,98 @@ func Test_Slicing_REP3(t *testing.T) {
 			testLinkSlicing(t, cluster, repNodes+cnrReserveNodes, outCnrNodes, true)
 		})
 	})
+}
+
+func TestECPartReplication(t *testing.T) {
+	rule := iec.Rule{DataPartNum: 2, ParityPartNum: 1}
+	var policy netmap.PlacementPolicy
+	policy.SetECRules([]netmap.ECRule{netmap.NewECRule(2, 1)})
+	var cnr container.Container
+	cnr.SetPlacementPolicy(policy)
+	owner := usertest.User()
+	const (
+		unary  = protoobject.ObjectService_Replicate_FullMethodName
+		stream = protoobject.ObjectService_ReplicateV2_FullMethodName
+	)
+	for _, tc := range []struct {
+		name    string
+		size    int
+		methods [2]string
+	}{
+		{name: "unary", size: igrpc.DefaultChunkSize, methods: [2]string{unary, unary}},
+		{name: "streamed", size: igrpc.DefaultChunkSize + 1, methods: [2]string{stream, stream}},
+		{name: "old peers", size: igrpc.DefaultChunkSize + 1, methods: [2]string{unary, unary}},
+		{name: "old reserve", size: igrpc.DefaultChunkSize + 1, methods: [2]string{stream, unary}},
+		{name: "old primary", size: igrpc.DefaultChunkSize + 1, methods: [2]string{unary, stream}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := *object.New(cidtest.ID(), owner.ID)
+			parent.SetPayload(testutil.RandByteSlice(2 * tc.size))
+			parent.SetPayloadSize(uint64(len(parent.Payload())))
+			attachECHashes(t, &parent, []iec.Rule{rule})
+			require.NoError(t, parent.SetVerificationFields(owner))
+			parts, hashes, err := iec.Encode(rule, parent.Payload())
+			require.NoError(t, err)
+			parent.SetPayload(nil)
+
+			// Force a retry. Each protocol needs at most one signature.
+			nodes := []netmap.NodeInfo{netmaptest.NodeInfo(), netmaptest.NodeInfo()}
+			var clients nodeServices
+			storage := make([]inMemLocalStorage, len(nodes))
+			storage[0].err = errors.New("storage unavailable")
+			for i, peer := range nodes {
+				network := &mockNetwork{localPub: peer.PublicKey()}
+				client := newServiceClient(t, NewService(network, nil, nil, nil,
+					WithNetworkState(network), WithContainerSource(mockContainer(cnr)),
+					WithMaxSizeSource(mockMaxSize(parent.PayloadSize())), WithObjectStorage(&storage[i])))
+				if tc.size > igrpc.DefaultChunkSize && tc.methods[i] == unary {
+					client.apiVersion = &protorefs.Version{Major: 2, Minor: 26}
+				}
+				clients = append(clients, client)
+			}
+			signatures := 1
+			if tc.methods[0] != tc.methods[1] {
+				signatures++
+			}
+			target := distributedTarget{
+				opCtx:                t.Context(),
+				clientConstructor:    clients,
+				containerNodes:       mockContainerNodes{},
+				placementIterator:    placementIterator{neoFSNet: testNetwork{}, log: zaptest.NewLogger(t)},
+				localNodeInContainer: true,
+				localNodeSigner:      neofscryptotest.FailAfterSigner(neofscryptotest.Signer(), signatures),
+				encodedECHashes:      [][][sha256.Size]byte{hashes},
+			}
+			require.NoError(t, target.formAndSaveObjectForECPart(nil, owner, parent, 0, 0, parts, nodes))
+			require.Equal(t, tc.methods, [2]string{storage[0].method, storage[1].method})
+			require.Len(t, storage[1].objs, 1)
+			got := storage[1].objs[0]
+			require.Equal(t, parts[0], got.Payload())
+			require.Equal(t, parent.GetID(), got.GetParentID())
+			assertObjectIntegrity(t, got, true)
+		})
+	}
+}
+
+func TestECParentPayload(t *testing.T) {
+	rules := []iec.Rule{{DataPartNum: 3, ParityPartNum: 1}, {DataPartNum: 2, ParityPartNum: 2}}
+	target := distributedTarget{ecRules: rules}
+	var parent object.Object
+	parent.SetPayloadSize(math.MaxUint64)
+	require.ErrorContains(t, target.modifyECParentObject(&parent, bytes.NewReader(nil)), "exceeds server limit")
+
+	// The pool can supply spare capacity. A second rule must not overwrite
+	// the first rule's parity part, even for an unaligned payload.
+	payload := testutil.RandByteSlice(101)
+	target.objectPayload = make([]byte, 0, 3*len(payload))
+	parent.SetPayloadSize(uint64(len(payload)))
+	require.NoError(t, target.modifyECParentObject(&parent, bytes.NewReader(payload)))
+	for i, rule := range rules {
+		parts, sums, err := iec.Encode(rule, slices.Clip(payload))
+		require.NoError(t, err)
+		require.Equal(t, parts, target.encodedECParts[i])
+		require.Equal(t, sums, target.encodedECHashes[i])
+	}
 }
 
 func Test_Slicing_EC(t *testing.T) {
@@ -1398,12 +1491,16 @@ func (x testPostPlacementReplicator) HandlePostPlacement(obj *object.Object, nod
 }
 
 type inMemLocalStorage struct {
-	mtx  sync.RWMutex
-	objs []object.Object
-	err  error
+	method string
+	mtx    sync.RWMutex
+	objs   []object.Object
+	err    error
 }
 
-func (x *inMemLocalStorage) Put(_ context.Context, obj *object.Object, objBin []byte) error {
+func (x *inMemLocalStorage) Put(ctx context.Context, obj *object.Object, objBin []byte) error {
+	x.mtx.Lock()
+	defer x.mtx.Unlock()
+	x.method, _ = grpc.Method(ctx)
 	if x.err != nil {
 		return x.err
 	}
@@ -1417,9 +1514,7 @@ func (x *inMemLocalStorage) Put(_ context.Context, obj *object.Object, objBin []
 	var cp object.Object
 	obj.CopyTo(&cp)
 
-	x.mtx.Lock()
 	x.objs = append(x.objs, cp)
-	x.mtx.Unlock()
 
 	return nil
 }
@@ -1557,8 +1652,9 @@ func (x testObjectServiceServer) ReplicateV2(stream protoobject.ObjectService_Re
 }
 
 type serviceClient struct {
-	svc      *Service
-	grpcConn *grpc.ClientConn
+	apiVersion *protorefs.Version
+	svc        *Service
+	grpcConn   *grpc.ClientConn
 }
 
 func newServiceClient(t *testing.T, svc *Service) *serviceClient {
@@ -1580,13 +1676,14 @@ func newServiceClient(t *testing.T, svc *Service) *serviceClient {
 	require.NoError(t, err)
 
 	return &serviceClient{
-		svc:      svc,
-		grpcConn: grpcConn,
+		apiVersion: version.Current().ProtoMessage(),
+		svc:        svc,
+		grpcConn:   grpcConn,
 	}
 }
 
 func (m *serviceClient) APIVersion() *protorefs.Version {
-	return version.Current().ProtoMessage()
+	return m.apiVersion
 }
 
 func (m *serviceClient) ObjectPutInit(ctx context.Context, hdr object.Object, _ user.Signer, _ client.PrmObjectPutInit) (client.ObjectWriter, error) {
@@ -2424,13 +2521,16 @@ func TestInitialPlacementECPartUsesPostPlacement(t *testing.T) {
 	pp := new(capturePostPlacementReplicator)
 	target := distributedTarget{
 		obj:                     &partObj,
+		encodedObject:           encodedObject{b: partObj.Payload()},
 		containerNodes:          mockContainerNodes{sorted: [][]netmap.NodeInfo{nodes}, ecRules: []iec.Rule{rule}},
 		ecPart:                  iec.PartInfo{RuleIndex: 0, Index: partIdx},
 		initialPolicy:           &ip,
 		postPlacementReplicator: pp,
 	}
 
-	require.NoError(t, target.saveObject(partObj, encodedObject{}))
+	require.NoError(t, target.saveObject(partObj, target.encodedObject))
+	require.Nil(t, target.encodedObject.b)
+	require.Equal(t, partObj.Payload(), pp.obj.Payload())
 	require.Equal(t, 1, pp.calls)
 	require.Equal(t, partObj.GetID(), pp.obj.GetID())
 	require.Equal(t, ecNodesForPart(nodes, partIdx, totalParts), pp.nodes)

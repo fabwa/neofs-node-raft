@@ -35,11 +35,7 @@ func encodeObjectWithoutPayload(hdr object.Object, pldLen int) (encodedObject, e
 		return res, fmt.Errorf("binary object is too big for this server: %d+%d>%d", hdrLen, pldLen, math.MaxInt)
 	}
 
-	res.b = getPayload()
-	if cap(res.b) < hdrLen+pldFldLen {
-		putPayload(res.b)
-		res.b = make([]byte, 0, hdrLen+pldFldLen)
-	}
+	res.b = getPayload(hdrLen + pldFldLen)
 
 	res.b = res.b[:hdrLen]
 	hdrProto.MarshalStable(res.b)
@@ -90,11 +86,7 @@ func encodeReplicateRequestWithoutPayload(signer neofscrypto.Signer, hdr object.
 	fullLen += protowire.SizeBytes(objFldLen)
 	fullLen += protowire.SizeTag(protoobject.FieldReplicateRequestSignObject) + protowire.SizeVarint(protowire.EncodeBool(signObjectMeta))
 
-	res.b = getPayload()
-	if cap(res.b) < fullLen {
-		putPayload(res.b)
-		res.b = make([]byte, 0, fullLen)
-	}
+	res.b = getPayload(fullLen)
 
 	// meta signature extension flag
 	res.b = protowire.AppendTag(res.b, protoobject.FieldReplicateRequestSignObject, protowire.VarintType)

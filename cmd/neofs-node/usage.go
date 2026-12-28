@@ -43,5 +43,5 @@ func (c *cfg) reportUsage(ctx context.Context) error {
 			report = append(report, controlplane.ContainerUsage{ID: id, Bytes: info.StorageSize, Objects: info.ObjectsNumber})
 		}
 	}
-	return c.plane.PublishUsage(ctx, c.binPublicKey, report)
+	return c.plane.ReportUsage(ctx, c.binPublicKey, report)
 }

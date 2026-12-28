@@ -125,13 +125,17 @@ func TestEngineSection(t *testing.T) {
 		require.NoError(t, os.WriteFile(cfgPath, []byte(`
 storage:
   shard_defaults:
+    metabase:
+      page_size: 8k
     blobstor:
       allow_depth_change: true
   shards:
     - blobstor:
         type: fstree
         path: tmp/0/blob
-    - blobstor:
+    - metabase:
+        page_size: 16384
+      blobstor:
         type: fstree
         path: tmp/1/blob
         allow_depth_change: false
@@ -141,10 +145,13 @@ storage:
 		require.NoError(t, err)
 
 		var allow []bool
+		var pages []internal.Size
 		require.NoError(t, engineconfig.IterateShards(&c.Storage, true, func(sc *shardconfig.ShardDetails) error {
 			allow = append(allow, *sc.Blobstor.AllowDepthChange)
+			pages = append(pages, sc.Metabase.PageSize)
 			return nil
 		}))
 		require.Equal(t, []bool{true, false}, allow)
+		require.Equal(t, []internal.Size{8 << 10, 16 << 10}, pages)
 	})
 }

@@ -10,8 +10,13 @@ var putBytesPool = &sync.Pool{
 	New: func() any { return make([]byte, 0, defaultAllocSize) },
 }
 
-func getPayload() []byte {
-	return putBytesPool.Get().([]byte)
+func getPayload(minSize int) []byte {
+	b := putBytesPool.Get().([]byte)
+	if cap(b) < minSize {
+		putPayload(b)
+		return make([]byte, 0, minSize)
+	}
+	return b
 }
 
 func putPayload(p []byte) {

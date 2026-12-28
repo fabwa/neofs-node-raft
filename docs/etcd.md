@@ -54,8 +54,8 @@ threshold, maximum object size in bytes and tombstone lifetime in seconds.
 Restart to change endpoints.
 
 A joining node becomes selectable at the next epoch. On a network with no
-containers, registration makes the next tick due immediately. Concurrent
-joins can share a tick. Once a container exists, new candidates wait for
+containers, a new node makes the next tick due within five seconds. Joins
+in that window share a tick. Once a container exists, new candidates wait for
 the scheduled boundary. Any storage node may advance the shared clock.
 One etcd transaction wins. After extended downtime the clock advances one
 epoch to give survivors a chance to heartbeat.
@@ -127,8 +127,18 @@ The catalog stores both limits in a JSON object such as
 NeoFS text encoding. A missing record means unlimited storage. A zero value
 disables that particular limit. Deleting a container removes its quota.
 
-Each participating storage node publishes a usage report every five seconds
-with a 20-second etcd lease. An empty report explicitly records zero usage.
+Each participating storage node checks its usage every five seconds and keeps
+its report under a 20-second etcd lease. It writes the report only when usage
+changed and otherwise just renews the lease. An empty report explicitly
+records zero usage.
+
+A small change can stay unpublished for up to five minutes. With N nodes in
+the network map, each node holds back at most 1/2N of the bytes left before
+the next soft or hard limit, so all nodes together hide at most half of the
+bytes that were left one reporting interval ago. Without a quota on the container or its owner only the five minute bound
+applies, so usage shown elsewhere can lag by that much. Exceeding a limit
+takes uploads of more than half of the remaining bytes within one interval,
+or a failure to publish.
 
 The node checks each chunk against the remaining physical bytes locally.
 A newer observed revision invalidates cached limits and usage together.

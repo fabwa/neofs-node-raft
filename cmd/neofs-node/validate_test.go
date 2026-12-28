@@ -23,6 +23,17 @@ func TestValidate(t *testing.T) {
 		})
 	})
 
+	t.Run("metabase page size", func(t *testing.T) {
+		os.Clearenv()
+		c, err := config.New(config.WithConfigFile(filepath.Join(exampleConfigPrefix, "example/node.yaml")))
+		require.NoError(t, err)
+		meta := &c.Storage.ShardList[0].Metabase
+		require.Zero(t, meta.PageSize)
+		meta.PageSize = 8 << 10
+		require.NoError(t, validateConfig(c))
+		meta.PageSize = 6 << 10
+		require.ErrorContains(t, validateConfig(c), "invalid metabase page size")
+	})
 	t.Run("mainnet", func(t *testing.T) {
 		os.Clearenv() // ENVs have priority over config files, so we do this in tests
 		p := filepath.Join(exampleConfigPrefix, "mainnet/config.yml")

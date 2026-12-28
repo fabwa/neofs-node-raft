@@ -81,7 +81,7 @@ func (s *Store) initNetwork(ctx context.Context) error {
 		return err
 	}
 	// Match the node's container cache capacity.
-	const objectCacheSize = 100
+	const objectCacheSize = 10_000
 	s.objectReads.cache, err = lru.New[string, *clientv3.TxnResponse](objectCacheSize)
 	if err != nil {
 		return err
@@ -323,8 +323,10 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 		// Until the first container exists the contract advances the epoch
 		// on registration. Make the next tick due immediately, coalescing
 		// concurrent registrations instead of waiting an entire epoch.
-		if now := time.Now().UTC(); node != nil && now.Before(clock.Next) {
-			clock.Next = now
+		// Only a new candidate does this. Nodes register again on each epoch
+		// until they are in the map, which would otherwise advance epochs nonstop.
+		if due := time.Now().UTC().Add(joinDelay); node != nil && rev == 0 && due.Before(clock.Next) {
+			clock.Next = due
 			data, err := json.Marshal(clock)
 			if err != nil {
 				return err
@@ -344,6 +346,10 @@ func (s *Store) changePeer(key []byte, node *netmap.NodeInfo, state protonetmap.
 		}
 	}
 }
+
+// joinDelay spaces the early epochs of an empty network. Without it nodes which
+// expire and register again keep the epochs advancing as fast as they tick.
+const joinDelay = 5 * time.Second
 
 func collectPeers(res *clientv3.TxnResponse, clock epochClock) ([]netmap.NodeInfo, []clientv3.Op, bool, error) {
 	var expired bool

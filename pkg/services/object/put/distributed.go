@@ -16,8 +16,6 @@ import (
 
 	"github.com/nspcc-dev/neo-go/pkg/core/transaction"
 	iec "github.com/nspcc-dev/neofs-node/internal/ec"
-	igrpc "github.com/nspcc-dev/neofs-node/internal/grpc"
-	iobject "github.com/nspcc-dev/neofs-node/internal/object"
 	islices "github.com/nspcc-dev/neofs-node/internal/slices"
 	clientcore "github.com/nspcc-dev/neofs-node/pkg/core/client"
 	netmapcore "github.com/nspcc-dev/neofs-node/pkg/core/netmap"
@@ -123,16 +121,14 @@ type distributedTarget struct {
 	// When object from request is an EC part, ecPart.RuleIndex is >= 0.
 	// Otherwise, ecPart.RuleIndex is negative.
 	// When request means node-side EC encoding, ecRules is non-empty,
-	// original object payload is stored in objectPayload and payload
-	// objects are stored in encodedECParts.
-	ecPart             iec.PartInfo
-	ecSplitOnlyObject  bool // if true, encodedECParts are the only payload to PUT
-	ecRules            []iec.Rule
-	ecMinPartNums      []uint32 // indexed by EC rule, zero requires all parts
-	payloadAlreadyRead bool
-	encodedECParts     [][][]byte            // according to ecRules indexing
-	encodedECHashes    [][][sha256.Size]byte // SHA-256 of encodedECParts
-	objectPayload      []byte
+	// objectPayload holds the current slice and encodedECParts refers to its data.
+	ecPart            iec.PartInfo
+	ecSplitOnlyObject bool // if true, encodedECParts are the only payload to PUT
+	ecRules           []iec.Rule
+	ecMinPartNums     []uint32              // indexed by EC rule, zero requires all parts
+	encodedECParts    [][][]byte            // according to ecRules indexing
+	encodedECHashes   [][][sha256.Size]byte // SHA-256 of encodedECParts
+	objectPayload     []byte
 
 	initialPolicy *netmap.InitialPlacementPolicy
 
@@ -183,31 +179,34 @@ func (t *distributedTarget) modifyECParentObject(hdr *object.Object, reader io.R
 		return nil
 	}
 
-	var (
-		b          = getPayload()
-		payloadLen = int(hdr.PayloadSize())
-	)
-	if cap(b) < payloadLen {
-		putPayload(b)
-		b = make([]byte, 0, payloadLen)
+	// Split can use spare capacity to zero-pad the last data part in place.
+	var padding int
+	if len(t.ecRules) == 1 {
+		padding = max(0, int(t.ecRules[0].DataPartNum)-1)
 	}
-	if cap(b) != payloadLen {
-		// prohibit using additional slice's capacity for EC library, it may lead
-		// to data corruption for multiple EC rules cases
-		b = b[:0:payloadLen]
+	if hdr.PayloadSize() > uint64(math.MaxInt-padding) {
+		return fmt.Errorf("EC payload size %d exceeds server limit", hdr.PayloadSize())
 	}
-	buff := bytes.NewBuffer(b)
 
-	n, err := io.Copy(buff, reader)
+	size := int(hdr.PayloadSize()) + padding
+	if cap(t.objectPayload) < size {
+		t.objectPayload = getPayload(size)
+	}
+	buf := bytes.NewBuffer(t.objectPayload[:0])
+	n, err := io.Copy(buf, reader)
 	if err != nil {
 		return fmt.Errorf("reading EC object payload from slicer: %w", err)
 	}
-	if int(n) != payloadLen {
-		return fmt.Errorf("read %d bytes from slicer, but claimed payload len is %d", n, payloadLen)
+	if uint64(n) != hdr.PayloadSize() {
+		return fmt.Errorf("read %d bytes from slicer, but claimed payload len is %d", n, hdr.PayloadSize())
 	}
-	t.payloadAlreadyRead = true
-	t.objectPayload = buff.Bytes()
+	t.objectPayload = buf.Bytes()
 
+	payload := t.objectPayload
+	if len(t.ecRules) > 1 {
+		// Different rules must not share the space Split may use for parity.
+		payload = slices.Clip(payload)
+	}
 	var (
 		totalECParts int
 		hashes       strings.Builder
@@ -217,7 +216,7 @@ func (t *distributedTarget) modifyECParentObject(hdr *object.Object, reader io.R
 	}
 	hashes.Grow(totalECParts*sha256.Size*2 + totalECParts - 1)
 	for i, rule := range t.ecRules {
-		payloadParts, sums, err := iec.Encode(rule, t.objectPayload)
+		payloadParts, sums, err := iec.Encode(rule, payload)
 		if err != nil {
 			return fmt.Errorf("split object payload into EC parts for rule #%d (%s): %w", i, rule, err)
 		}
@@ -279,12 +278,7 @@ func (t *distributedTarget) WriteHeader(hdr *object.Object) error {
 			return fmt.Errorf("encode object into binary: %w", err)
 		}
 	} else if payloadLen > 0 {
-		b := getPayload()
-		if cap(b) < int(payloadLen) {
-			putPayload(b)
-			b = make([]byte, 0, payloadLen)
-		}
-		t.encodedObject = encodedObject{b: b}
+		t.encodedObject = encodedObject{b: getPayload(int(payloadLen))}
 	}
 
 	t.obj = hdr
@@ -297,14 +291,7 @@ func (t *distributedTarget) Write(p []byte) (n int, err error) {
 		return len(p), nil
 	}
 
-	if t.payloadAlreadyRead {
-		if t.objectPayload != nil {
-			t.encodedObject.b = append(t.encodedObject.b, t.objectPayload...)
-			t.objectPayload = nil
-		}
-	} else {
-		t.encodedObject.b = append(t.encodedObject.b, p...)
-	}
+	t.encodedObject.b = append(t.encodedObject.b, p...)
 
 	return len(p), nil
 }
@@ -314,14 +301,13 @@ func (t *distributedTarget) Close() (oid.ID, error) {
 		if len(t.encodedObject.b) > 0 {
 			putPayload(t.encodedObject.b)
 		}
+		// Keep the full buffer for the next slice until the link is written.
+		if t.objectPayload != nil && (t.obj.Type() != object.TypeRegular || !t.obj.HasParent()) {
+			putPayload(t.objectPayload)
+			t.objectPayload = nil
+		}
 		t.encodedObject.b = nil
 		t.resetMetaCollection()
-		t.payloadAlreadyRead = false
-		if len(t.encodedECParts) > 0 && len(t.encodedECParts[0]) > 0 {
-			// encoded EC parts share memory, so only a single
-			// slice can be reused
-			putPayload(t.encodedECParts[0][0])
-		}
 		t.encodedECParts = nil
 		t.encodedECHashes = nil
 		t.replicateV2InitRequest.reset()
@@ -415,11 +401,12 @@ func (t *distributedTarget) saveObject(obj object.Object, encObj encodedObject) 
 			postPlacementNodes := ecNodesForPart(nodes, t.ecPart.Index, total)
 			if len(postPlacementNodes) > 0 {
 				t.postPlacementReplicator.HandlePostPlacement(&obj, postPlacementNodes)
+				t.encodedObject.b = nil // The replicator still owns the payload.
 			}
 			return nil
 		}
 
-		return t.saveECPart(obj, encObj, t.ecPart.RuleIndex, t.ecPart.Index, total, nodes)
+		return t.saveECPart(nil, obj, encObj, t.ecPart.RuleIndex, t.ecPart.Index, total, nodes)
 	}
 
 	if t.sessionSigner == nil {
@@ -643,6 +630,7 @@ func (t *distributedTarget) replicateRemainingPrimaryNodes(obj object.Object, no
 	}
 
 	t.postPlacementReplicator.HandlePostPlacement(&obj, remainingNodes)
+	t.encodedObject.b = nil // The replicator still owns the payload.
 }
 
 func (t *distributedTarget) replicateRemainingECRules(obj object.Object, ecRules []iec.Rule, nodeLists [][]netmap.NodeInfo, applied []bool) {
@@ -669,6 +657,7 @@ func (t *distributedTarget) replicateRemainingECRules(obj object.Object, ecRules
 				continue
 			}
 			t.postPlacementReplicator.HandlePostPlacement(&partObj, nodes)
+			t.objectPayload = nil // Data parts can share the input buffer.
 		}
 	}
 }
@@ -710,7 +699,7 @@ func (t *distributedTarget) distributeObject(obj object.Object, encObj encodedOb
 	return nil
 }
 
-func (t *distributedTarget) sendObject(obj object.Object, encObj encodedObject, node nodeDesc, nonConcurrentReplicateV2InitReq *replicateV2InitRequest) error {
+func (t *distributedTarget) sendObject(obj object.Object, encObj encodedObject, node nodeDesc, part *ecPartRequests) error {
 	if node.local {
 		if err := t.writeObjectLocally(obj, encObj); err != nil {
 			return fmt.Errorf("write object locally: %w", err)
@@ -742,22 +731,11 @@ func (t *distributedTarget) sendObject(obj object.Object, encObj encodedObject, 
 
 	var sigsRaw []byte
 	var err error
-	if encObj.hdrOff > 0 {
+	if encObj.hdrOff > 0 || (part != nil && t.localNodeInContainer && !t.localOnly) {
 		var conn clientcore.MultiAddressClient
 		conn, err = t.clientConstructor.Get(t.opCtx, node.info)
 		if err == nil {
-			if clientcore.CompareAPIVersion(conn, iobject.ReplicateV2FirstAPIVersion) >= 0 && obj.PayloadSize() > igrpc.DefaultChunkSize {
-				hdr := encObj.b[encObj.hdrOff:encObj.pldFldOff]
-				payload := encObj.b[encObj.pldOff:]
-				var mtx *sync.RWMutex
-				if nonConcurrentReplicateV2InitReq == nil {
-					mtx = &t.replicateV2InitRequestMtx
-					nonConcurrentReplicateV2InitReq = &t.replicateV2InitRequest
-				}
-				sigsRaw, err = t.replicateV2(t.opCtx, mtx, nonConcurrentReplicateV2InitReq, obj.GetID(), hdr, payload, conn)
-			} else {
-				sigsRaw, err = sendReplicationRequestToNode(t.opCtx, conn, encObj.b)
-			}
+			sigsRaw, err = t.replicate(t.opCtx, conn, &obj, encObj, part)
 			if err != nil {
 				err = fmt.Errorf("replicate object to remote node (key=%x): %w", node.info.PublicKey(), err)
 			}
@@ -812,11 +790,18 @@ func (t *distributedTarget) sendObject(obj object.Object, encObj encodedObject, 
 }
 
 func (t *distributedTarget) writeObjectLocally(obj object.Object, encObj encodedObject) error {
-	if err := putObjectLocally(t.opCtx, t.localStorage, &obj, &encObj); err != nil {
-		return err
+	if encObj.b == nil {
+		// A generated part can be placed locally without a replication request.
+		var err error
+		encObj, err = encodeObjectWithoutPayload(*obj.CutPayload(), len(obj.Payload()))
+		if err != nil {
+			return fmt.Errorf("encode local object: %w", err)
+		}
+		encObj.b = append(encObj.b, obj.Payload()...)
+		defer putPayload(encObj.b)
 	}
 
-	return nil
+	return putObjectLocally(t.opCtx, t.localStorage, &obj, &encObj)
 }
 
 func decodeSignatures(b []byte) ([]neofscrypto.Signature, error) {

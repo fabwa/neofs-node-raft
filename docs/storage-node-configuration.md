@@ -251,9 +251,14 @@ metabase:
 |--------------------------|------------|---------------|----------------------------------------------------------------------------------------------------------------|
 | `path`                   | `string`   |               | Path to the metabase file.                                                                                     |
 | `perm`                   | file mode  | `0640`        | Permissions to set for the database file.                                                                      |
+| `page_size`              | `size`     | `0`           | Page size for a new metabase. By default bbolt uses the operating system page size.                              |
 | `max_batch_size`         | `int`      | `1000`        | Maximum amount of write operations to perform in a single transaction.                                         |
 | `max_batch_delay`        | `duration` | `10ms`        | Maximum delay before a batch starts.                                                                           |
 | `search_iteration_limit` | `int`      | `10000`       | Maximum number of consecutive objects to iterate without a match during search operations. `0` means no limit. |
+
+`page_size` accepts powers of two from 4 KiB to 64 KiB, for example `8k`.
+Existing metabases keep their original page size. Larger pages can reduce the
+number of write operations while increasing the bytes written per update.
 
 ### `writecache` subsection
 

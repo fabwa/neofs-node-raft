@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	igrpc "github.com/nspcc-dev/neofs-node/internal/grpc"
+	iobject "github.com/nspcc-dev/neofs-node/internal/object"
 	clientcore "github.com/nspcc-dev/neofs-node/pkg/core/client"
 	"github.com/nspcc-dev/neofs-node/pkg/services/object/util"
 	"github.com/nspcc-dev/neofs-sdk-go/client"
@@ -234,13 +235,37 @@ func (x *replicateV2InitRequest) encode(mtx *sync.RWMutex, signer neofscrypto.Si
 	return x.encodeLocked(signer, id, hdr, signMeta)
 }
 
-func (t *distributedTarget) replicateV2(ctx context.Context, reqMtx *sync.RWMutex, req *replicateV2InitRequest, id oid.ID, hdr []byte, payload []byte, conn clientcore.MultiAddressClient) ([]byte, error) {
-	initReqBuffers, err := req.encode(reqMtx, t.localNodeSigner, id, hdr, t.metainfoConsistencyAttr != "")
+func (t *distributedTarget) replicate(ctx context.Context, conn clientcore.MultiAddressClient, obj *object.Object, enc encodedObject, part *ecPartRequests) ([]byte, error) {
+	signMeta := t.metainfoConsistencyAttr != ""
+	if obj.PayloadSize() <= igrpc.DefaultChunkSize || clientcore.CompareAPIVersion(conn, iobject.ReplicateV2FirstAPIVersion) < 0 {
+		if enc.hdrOff != 0 {
+			return sendReplicationRequestToNode(ctx, conn, enc.b)
+		}
+		// Only generated EC parts lack a prebuilt request. Cache it for reserves.
+		if part.unary == nil {
+			req, err := encodeReplicateRequestWithoutPayload(t.localNodeSigner, *obj.CutPayload(), len(obj.Payload()), signMeta)
+			if err != nil {
+				return nil, fmt.Errorf("encode replication request: %w", err)
+			}
+			part.unary = append(req.b, obj.Payload()...)
+		}
+		return sendReplicationRequestToNode(ctx, conn, part.unary)
+	}
+
+	req, mtx := &t.replicateV2InitRequest, &t.replicateV2InitRequestMtx
+	hdr := enc.b[enc.hdrOff:enc.pldFldOff]
+	if part != nil {
+		req, mtx = &part.stream, nil
+		if len(hdr) == 0 && req.bufferSlice == nil {
+			hdr = obj.CutPayload().Marshal()
+		}
+	}
+	initReqBuffers, err := req.encode(mtx, t.localNodeSigner, obj.GetID(), hdr, signMeta)
 	if err != nil {
 		return nil, err
 	}
 
-	return sendReplicationV2RequestToNode(ctx, conn, initReqBuffers, payload)
+	return sendReplicationV2RequestToNode(ctx, conn, initReqBuffers, obj.Payload())
 }
 
 func sendReplicationV2RequestToNode(ctx context.Context, conn clientcore.MultiAddressClient, initReqBuffers mem.BufferSlice, payload []byte) ([]byte, error) {
