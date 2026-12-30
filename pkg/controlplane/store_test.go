@@ -21,14 +21,27 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// testEnv returns a variable which integration tests need. Without it they
+// skip, except under CI or NEOFS_TEST_REQUIRE_ETCD, where a skip would pass for
+// success.
+func testEnv(t *testing.T, name, hint string) string {
+	t.Helper()
+	v := os.Getenv(name)
+	switch {
+	case v != "":
+	case os.Getenv("CI") != "" || os.Getenv("NEOFS_TEST_REQUIRE_ETCD") != "":
+		t.Fatalf("%s is required: %s", name, hint)
+	default:
+		t.Skip(hint)
+	}
+	return v
+}
+
 // newTestStore reserves a distinct prefix on the shared test endpoint.
 // Leave the network uninitialized so the netmap test can race first startup.
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
-	endpoint := os.Getenv("NEOFS_TEST_ETCD")
-	if endpoint == "" {
-		t.Skip("set NEOFS_TEST_ETCD to a test etcd endpoint")
-	}
+	endpoint := testEnv(t, "NEOFS_TEST_ETCD", "set NEOFS_TEST_ETCD to a test etcd endpoint")
 	kv, err := etcd.New(etcd.Config{Endpoints: []string{endpoint}, DialTimeout: requestTimeout})
 	require.NoError(t, err)
 	prefix := "/neofs-test/" + uuid.NewString() + "/"

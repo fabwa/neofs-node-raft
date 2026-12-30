@@ -417,10 +417,7 @@ func TestNetMapEpochIsNotGrowth(t *testing.T) {
 
 // Servers may allow requests beyond the client's own 2 MiB send limit.
 func TestLargeNetMap(t *testing.T) {
-	bin := os.Getenv("NEOFS_TEST_ETCD_BIN")
-	if bin == "" {
-		t.Skip("set NEOFS_TEST_ETCD_BIN to a local etcd binary")
-	}
+	bin := testEnv(t, "NEOFS_TEST_ETCD_BIN", "set NEOFS_TEST_ETCD_BIN to a local etcd binary")
 	const maxRequestBytes = 8 * 1024 * 1024
 	address := func() string {
 		l, err := net.Listen("tcp4", "127.0.0.1:0")

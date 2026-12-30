@@ -40,10 +40,7 @@ func (m *quorumMember) stop() {
 }
 
 func TestEtcdQuorum(t *testing.T) {
-	bin := os.Getenv("NEOFS_TEST_ETCD_BIN")
-	if bin == "" {
-		t.Skip("set NEOFS_TEST_ETCD_BIN to a local etcd binary")
-	}
+	bin := testEnv(t, "NEOFS_TEST_ETCD_BIN", "set NEOFS_TEST_ETCD_BIN to a local etcd binary")
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 

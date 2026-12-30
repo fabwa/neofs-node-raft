@@ -249,7 +249,9 @@ underscores or several dots, are rejected. Existing containers are unaffected.
 Run these commands from the repository root against a disposable local etcd.
 The tests use temporary namespaces and start a separate three-member cluster
 for the quorum test. The two storage node processes use temporary wallets and
-shards. Without the environment variables the integration cases skip.
+shards. Without the environment variables the integration cases skip. The
+`pkg/controlplane` tests fail instead when `CI` or `NEOFS_TEST_REQUIRE_ETCD` is
+set.
 
 ```sh
 export NEOFS_TEST_ETCD=http://127.0.0.1:2379
