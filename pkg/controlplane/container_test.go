@@ -65,12 +65,12 @@ func TestCatalogLifecycle(t *testing.T) {
 		return s.Put(ctx, c, u.PublicKeyBytes, catalogSign(t, u, c.Marshal()), nil, nil, nil, nil, nil)
 	}
 	_, err := put(other)
-	require.Error(t, err)
+	require.EqualError(t, err, "container signer is not the owner")
 	got, err := put(owner)
 	require.NoError(t, err)
 	require.Equal(t, id, got)
 	_, err = put(owner)
-	require.Error(t, err)
+	require.EqualError(t, err, "container ID already used or name unavailable")
 	got, err = s.ResolveContainer("archive.container")
 	require.NoError(t, err)
 	require.Equal(t, id, got)
@@ -88,7 +88,7 @@ func TestCatalogLifecycle(t *testing.T) {
 	set := func(u usertest.UserSigner) error {
 		return s.PutEACL(ctx, table, u.PublicKeyBytes, catalogSign(t, u, table.Marshal()), nil, nil)
 	}
-	require.Error(t, set(other))
+	require.EqualError(t, set(other), "container signer is not the owner")
 	require.NoError(t, set(owner))
 	require.NoError(t, set(owner)) // retry leaves the revision unchanged
 	read, err := s.GetEACL(id)
@@ -97,7 +97,8 @@ func TestCatalogLifecycle(t *testing.T) {
 	stored, err := s.Get(id)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, stored.Revision())
-	require.Error(t, s.Delete(ctx, id, other.PublicKeyBytes, catalogSign(t, other, id[:]), nil, nil))
+	require.EqualError(t, s.Delete(ctx, id, other.PublicKeyBytes, catalogSign(t, other, id[:]), nil, nil),
+		"container signer is not the owner")
 	require.NoError(t, s.Delete(ctx, id, owner.PublicKeyBytes, catalogSign(t, owner, id[:]), nil, nil))
 	_, err = s.Get(id)
 	require.ErrorIs(t, err, apistatus.ErrContainerNotFound)
@@ -109,7 +110,7 @@ func TestCatalogLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, list)
 	_, err = put(owner)
-	require.Error(t, err)
+	require.EqualError(t, err, "container ID already used or name unavailable")
 }
 
 func catalogMeta() *ps.RequestMetaHeader {
@@ -147,6 +148,10 @@ func TestCatalogSignedWrites(t *testing.T) {
 	}
 	first, second := <-results, <-results
 	require.NotEqual(t, first == nil, second == nil, "first %v, second %v", first, second)
+	if first == nil {
+		first = second
+	}
+	require.ErrorIs(t, first, apistatus.ErrContainerRevisionMismatch)
 	stored, err = s.Get(id)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, stored.Revision())
@@ -163,20 +168,36 @@ func TestCatalogSignedWrites(t *testing.T) {
 func TestCatalogSession(t *testing.T) {
 	owner, delegate, other := usertest.User(), usertest.User(), usertest.User()
 	now := time.Now()
-	token := v2.Token{Lifetime: v2.NewLifetime(now.Add(-time.Minute), now.Add(-time.Minute), now.Add(time.Hour))}
-	require.NoError(t, token.AddSubject(v2.NewTargetUser(delegate.ID)))
-	op, err := v2.NewContext(cid.ID{}, []v2.Verb{v2.VerbContainerPut})
-	require.NoError(t, err)
-	require.NoError(t, token.AddContext(op))
-	require.NoError(t, token.Sign(owner.RFC6979))
+	session := func(container cid.ID, verb v2.Verb) []byte {
+		t.Helper()
+		token := v2.Token{Lifetime: v2.NewLifetime(now.Add(-time.Minute), now.Add(-time.Minute), now.Add(time.Hour))}
+		require.NoError(t, token.AddSubject(v2.NewTargetUser(delegate.ID)))
+		op, err := v2.NewContext(container, []v2.Verb{verb})
+		require.NoError(t, err)
+		require.NoError(t, token.AddContext(op))
+		require.NoError(t, token.Sign(owner.RFC6979))
+		return token.Marshal()
+	}
 	c := catalogContainer(t, owner.ID)
-	a := containerAuth{pub: delegate.PublicKeyBytes, sig: catalogSign(t, delegate, c.Marshal()), token: token.Marshal()}
-	s := new(Store)
-	require.NoError(t, a.verifyPut(t.Context(), s, c, c.Marshal(), nil, nil, nil))
 	id := cid.NewFromMarshalledContainer(c.Marshal())
-	require.Error(t, a.verifyDelete(t.Context(), s, c, id))
-	a.pub, a.sig = other.PublicKeyBytes, catalogSign(t, other, c.Marshal())
-	require.Error(t, a.verifyPut(t.Context(), s, c, c.Marshal(), nil, nil, nil))
+	s := new(Store)
+
+	put := containerAuth{pub: delegate.PublicKeyBytes, sig: catalogSign(t, delegate, c.Marshal()), token: session(cid.ID{}, v2.VerbContainerPut)}
+	require.NoError(t, put.verifyPut(t.Context(), s, c, c.Marshal(), nil, nil, nil))
+
+	// Deletion signs the container ID. The signature is valid in every case
+	// below, so only the session can be the reason for a refusal.
+	remove := func(token []byte) error {
+		a := containerAuth{pub: delegate.PublicKeyBytes, sig: catalogSign(t, delegate, id[:]), token: token}
+		return a.verifyDelete(t.Context(), s, c, id)
+	}
+	require.NoError(t, remove(session(id, v2.VerbContainerDelete)))
+	require.EqualError(t, remove(put.token), "unauthorized container session v2")
+	wrong := cid.NewFromMarshalledContainer([]byte("other"))
+	require.EqualError(t, remove(session(wrong, v2.VerbContainerDelete)), "unauthorized container session v2")
+
+	put.pub, put.sig = other.PublicKeyBytes, catalogSign(t, other, c.Marshal())
+	require.EqualError(t, put.verifyPut(t.Context(), s, c, c.Marshal(), nil, nil, nil), "unauthorized container session signer")
 }
 
 func TestCatalogLegacySessionAndLock(t *testing.T) {
@@ -194,9 +215,9 @@ func TestCatalogLegacySessionAndLock(t *testing.T) {
 	id, err := s.Put(ctx, c, delegate.PublicKeyBytes, catalogSign(t, delegate, c.Marshal()), tok.Marshal(), nil, nil, nil, nil)
 	require.NoError(t, err)
 	require.ErrorContains(t, s.Delete(ctx, id, owner.PublicKeyBytes, catalogSign(t, owner, id[:]), nil, nil), "locked")
-	require.Error(t, validateAttribute(c, lockAttribute, ""))
-	require.Error(t, validateAttribute(c, lockAttribute, "1"))
-	require.Error(t, validateAttribute(c, "__NEOFS__NAME", "new"))
+	require.EqualError(t, validateAttribute(c, lockAttribute, ""), "container locked")
+	require.EqualError(t, validateAttribute(c, lockAttribute, "1"), "invalid or non-increasing lock deadline")
+	require.EqualError(t, validateAttribute(c, "__NEOFS__NAME", "new"), "attribute is immutable")
 }
 
 func putSignedContainer(t *testing.T, s *Store, owner usertest.UserSigner, c container.Container, table eacl.Table) {
@@ -210,7 +231,7 @@ func putSignedContainer(t *testing.T, s *Store, owner usertest.UserSigner, c con
 	raw, err := proto.Marshal(req)
 	require.NoError(t, err)
 	_, err = s.Put(ctx, c, sig.Key, sig.Sign, nil, nil, nil, nil, raw)
-	require.Error(t, err)
+	require.EqualError(t, err, "inconsistent container creation request")
 	_, err = s.Put(ctx, c, sig.Key, sig.Sign, nil, &table, nil, nil, raw)
 	require.NoError(t, err)
 }
