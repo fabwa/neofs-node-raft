@@ -28,6 +28,9 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v7
 
+      - name: Start etcd
+        uses: ./.github/actions/etcd
+
       - name: Run go test
         run: go test -coverprofile=coverage.txt -covermode=atomic ./...
 
@@ -64,6 +67,9 @@ jobs:
 
       - name: Check out code
         uses: actions/checkout@v7
+
+      - name: Start etcd
+        uses: ./.github/actions/etcd
 
       - name: Run go test
         run: go test -race ./...
